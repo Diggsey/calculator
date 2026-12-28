@@ -22,7 +22,7 @@ enum Token {
 const FUNCTIONS: &[&str] = &[
     "sqrt", "cbrt", "root", "exp", "ln", "log10", "log2", "sin", "cos", "tan", "asin", "acos", "atan", "arcsin",
     "arccos", "arctan", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "arsinh",
-    "arcosh", "artanh", "arcsinh", "arccosh", "arctanh", "abs", "mod",
+    "arcosh", "artanh", "arcsinh", "arccosh", "arctanh", "abs", "mod", "floor", "ceil",
 ];
 const ASINH: [&str; 3] = ["asinh", "arsinh", "arcsinh"];
 const ACOSH: [&str; 3] = ["acosh", "arcosh", "arccosh"];
@@ -268,6 +268,8 @@ impl Parser<'_> {
                 ("mod", None) => error("mod needs two values: mod(7, 3) is the remainder of 7 divided by 3"),
                 ("root", None) => error("root needs two values: root(8, 3) is the cube root of 8"),
                 (_, Some(_)) => error(format!("{name} takes one value")),
+                ("floor", None) => Ok(Expr::Num(Q::from_integer(floor(&x)?))),
+                ("ceil", None) => Ok(Expr::Num(Q::from_integer(-floor(&x.negated())?))),
                 (_, None) => {
                     in_range(name, &x)?;
                     Ok(apply(name, x))
@@ -287,26 +289,28 @@ impl Parser<'_> {
     }
 }
 
+/// The largest whole number that is no more than x.
+fn floor(x: &Expr) -> Result<BigInt, Error> {
+    let x = canon(x)?;
+    if let Some(q) = x.as_num() {
+        return Ok(q.floor().to_integer());
+    }
+    // Not known to be a whole number, so enough digits should show which two it is between.
+    let x = x.to_expr();
+    let mut sized = false;
+    let found = [64, 512, 4096].into_iter().find_map(|bits| {
+        let t = numeric::eval(&x, bits)?;
+        sized = true;
+        let k: BigInt = t.lo() >> bits;
+        (k == t.hi() >> bits).then_some(k)
+    });
+    found.ok_or(if sized { Error::Undetermined } else { Error::TooLarge })
+}
+
 /// a − b·⌊a/b⌋, which is zero or has the same sign as b.
 fn remainder(a: Expr, b: Expr) -> Result<Expr, Error> {
-    let quotient = canon(&Expr::Mul(vec![a.clone(), b.clone().powq(crate::expr::int(-1))]))?;
-    let floor = match quotient.as_num() {
-        Some(q) => q.floor().to_integer(),
-        None => {
-            // Not known to be a whole number, so enough digits should show which two it is
-            // between.
-            let x = quotient.to_expr();
-            let mut sized = false;
-            let found = [64, 512, 4096].into_iter().find_map(|bits| {
-                let t = numeric::eval(&x, bits)?;
-                sized = true;
-                let k: BigInt = t.lo() >> bits;
-                (k == t.hi() >> bits).then_some(k)
-            });
-            found.ok_or(if sized { Error::Undetermined } else { Error::TooLarge })?
-        }
-    };
-    Ok(Expr::Add(vec![a, Expr::Mul(vec![Expr::Num(Q::from_integer(-floor)), b])]))
+    let times = floor(&Expr::Mul(vec![a.clone(), b.clone().powq(crate::expr::int(-1))]))?;
+    Ok(Expr::Add(vec![a, Expr::Mul(vec![Expr::Num(Q::from_integer(-times)), b])]))
 }
 
 fn factorial(x: &Expr) -> Result<Expr, Error> {

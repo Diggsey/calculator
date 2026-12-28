@@ -711,3 +711,29 @@ fn remainders() {
         assert!(matches!(error(text), Error::Parse(_)), "{text}");
     }
 }
+
+#[test]
+fn whole_parts() {
+    check(&[
+        ("floor(7/2)", "3"),
+        ("ceil(7/2)", "4"),
+        ("floor(-7/2)", "-4"),
+        ("ceil(-7/2)", "-3"),
+        ("floor(5)", "5"),
+        ("ceil(5)", "5"),
+        ("floor(pi)", "3"),
+        ("ceil(-pi)", "-3"),
+        // Exactly whole numbers, which rounded digits could put on either side.
+        ("floor(sqrt(8)/sqrt(2))", "2"),
+        ("ceil(ln(8)/ln(2))", "3"),
+        ("floor(log10(1000))", "3"),
+        ("ceil(4sin(1)^2 + 4cos(1)^2)", "4"),
+        ("floor(3 - 1e-60)", "2"),
+        ("ceil(3 + 1e-60)", "4"),
+        ("floor(e^(pi sqrt(163)))", "262537412640768743"),
+        ("ceil(e^(pi sqrt(163)))", "262537412640768744"),
+        ("pi - floor(pi)", "π - 3"),
+    ]);
+    // This is exactly zero, but isn't proved to be.
+    assert_eq!(evaluate(&format!("floor({HIDDEN_ZERO})"), &Vars::new()).unwrap_err(), Error::Undetermined);
+}
