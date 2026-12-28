@@ -26,6 +26,8 @@
 (ruleset forms)
 
 (rule ((= e (Num q)) (> q (bigrat (bigint 0) (bigint 1)))) ((Pos e)) :ruleset forms)
+(rule ((= e (Pi))) ((Pos e)) :ruleset forms)
+(rule ((= e (Euler))) ((Pos e)) :ruleset forms)
 (rule ((= e (Add a b)) (Pos a) (Pos b)) ((Pos e)) :ruleset forms)
 (rule ((= e (Mul a b)) (Pos a) (Pos b)) ((Pos e)) :ruleset forms)
 (rule ((= e (PowQ a q)) (Pos a)) ((Pos e)) :ruleset forms)
@@ -66,4 +68,6 @@
       ((union e (Num r))) :ruleset forms)
 
 (rule ((= e (Mul (Sin a) (PowQ (Cos a) q))) (= q (bigrat (bigint -1) (bigint 1)))) ((union e (Tan a))) :ruleset forms)
+(rule ((= e (Mul (PowQ (Sin a) p) (PowQ (Cos a) q))) (= p (bigrat (bigint 2) (bigint 1))) (= q (bigrat (bigint -1) (bigint 1))))
+      ((union e (Mul (Sin a) (Tan a)))) :ruleset forms)
 (rule ((= e (Mul (Sinh a) (PowQ (Cosh a) q))) (= q (bigrat (bigint -1) (bigint 1)))) ((union e (Tanh a))) :ruleset forms)

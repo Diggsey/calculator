@@ -248,12 +248,43 @@ pub fn factorize(x: &Canon) -> Result<Option<Factors>, Error> {
     if x.0.len() < 2 || x.0.len() > 40 || x.is_radical() {
         return Ok(None);
     }
-    let (mut outer, inner) = x.split_common();
-    let mut sums: BTreeMap<Canon, i64> = BTreeMap::new();
+    let (outer, inner) = x.split_common();
     let found = parts(inner, 0);
     if found.len() == 1 && outer == Canon::num(Q::one()) {
         return Ok(None);
     }
+    collect(outer, found).map(Some)
+}
+
+/// As `factorize`, for a polynomial in `Atom::Unknown`, which stands for `value`.
+pub fn factorize_in(x: &Canon, value: &Canon) -> Result<Option<Factors>, Error> {
+    if x.0.len() < 2 || x.0.len() > 40 {
+        return Ok(None);
+    }
+    let put_back = |x: &Canon| {
+        x.0.iter().try_fold(Canon::default(), |sum, (m, q)| {
+            let mut m = m.clone();
+            let power = m.remove(&Atom::Unknown);
+            let rest = Canon([(m, q.clone())].into());
+            let term = match power {
+                Some(e) => rest.mul(&value.pow(&e)?)?,
+                None => rest,
+            };
+            Ok::<_, Error>(sum.add(&term))
+        })
+    };
+    let (outer, inner) = x.split_common();
+    let found = parts(inner, 0);
+    // Only a repeated factor is news, so don't work out the rest.
+    if (1..found.len()).all(|i| found[i..].iter().all(|p| *p != found[i - 1])) {
+        return Ok(None);
+    }
+    let found: Result<_, Error> = found.iter().map(put_back).collect();
+    collect(put_back(&outer)?, found?).map(Some)
+}
+
+fn collect(mut outer: Canon, found: Vec<Canon>) -> Result<Factors, Error> {
+    let mut sums: BTreeMap<Canon, i64> = BTreeMap::new();
     for part in found {
         let negative = part.sign()? < 0;
         if negative {
@@ -261,5 +292,5 @@ pub fn factorize(x: &Canon) -> Result<Option<Factors>, Error> {
         }
         *sums.entry(part.scale(&int(if negative { -1 } else { 1 }))).or_insert(0) += 1;
     }
-    Ok(Some(Factors { outer, sums: sums.into_iter().collect() }))
+    Ok(Factors { outer, sums: sums.into_iter().collect() })
 }

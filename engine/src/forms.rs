@@ -202,7 +202,16 @@ pub fn cost(x: &Expr) -> u64 {
             }
             _ => cost(b) + cost(e) + 2,
         },
-        Expr::Call(f, a) => 3 + cost(a) + if undoes(*f, a) { 20 } else { 0 },
+        Expr::Call(f, a) => {
+            // −sin(3) rather than sin(−3)
+            let inverse = matches!(f, Func::Ln | Func::Asin | Func::Acos | Func::Atan);
+            let negative = !inverse && match &**a {
+                Expr::Num(q) => q.is_negative(),
+                Expr::Mul(xs) => matches!(&xs[0], Expr::Num(q) if q.is_negative()),
+                _ => false,
+            };
+            3 + cost(a) + if undoes(*f, a) { 20 } else { 0 } + if negative { 3 } else { 0 }
+        }
     }
 }
 

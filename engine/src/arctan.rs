@@ -15,7 +15,7 @@ use crate::canon::{Atom, Canon, Mono, merge, single};
 use crate::expr::{Expr, Func, Q, int, ratio};
 use crate::denest::powers;
 use crate::factor::linear_roots;
-use crate::{Error, algebraic, numeric};
+use crate::{Error, algebraic, numeric, waves};
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::{One, Signed, ToPrimitive, Zero};
@@ -135,7 +135,7 @@ pub fn atan(x: &Canon) -> Res<Canon> {
     if numeric::sign(&x.to_expr()) == Some(-1) {
         return Ok(atan(&x.scale(&int(-1)))?.scale(&int(-1)));
     }
-    if let Some(angle) = undo_tangent(x) {
+    if let Some(angle) = undo_tangent(x).or_else(|| nearest_turn(waves::undo_tangent(x)?)) {
         return Ok(angle);
     }
     let proved = |y: &Canon| algebraic::vanishes(y);
@@ -157,7 +157,11 @@ fn undo_tangent(x: &Canon) -> Option<Canon> {
     };
     let tangent = u.sin().ok()?.mul(&u.cos().ok()?.pow(&int(-1)).ok()?).ok()?;
     let sign = [1, -1].into_iter().find(|s| tangent.scale(&int(*s)) == *x)?;
-    let u = u.scale(&int(sign));
+    nearest_turn(u.scale(&int(sign)))
+}
+
+/// u less the whole number of half turns that brings it between −π/2 and π/2.
+fn nearest_turn(u: Canon) -> Option<Canon> {
     let turns = Expr::Mul(vec![u.to_expr(), Expr::Pi.powq(int(-1))]);
     let turns = Expr::Add(vec![turns, Expr::Num(ratio(1, 2))]);
     [64, 512, 4096].into_iter().find_map(|bits| {

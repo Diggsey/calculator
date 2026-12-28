@@ -12,20 +12,22 @@ use crate::canon::{Atom, Canon, Mono, merge, single};
 use crate::expr::{Q, int, ratio};
 use num_integer::Integer;
 use num_traits::{One, Signed, ToPrimitive, Zero};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 type Res<T> = Result<T, Error>;
 
 /// Limits on the work done for one expression.
 const MAX_DEGREE: i64 = 24;
 const MAX_MULTIPLE: i64 = 24;
+/// Factoring polynomials in a sine of a higher degree than this is slow.
+const MAX_SINE_DEGREE: i64 = 8;
 
-fn is_wave(a: &Atom) -> bool {
+pub fn is_wave(a: &Atom) -> bool {
     matches!(a, Atom::Sin(_) | Atom::Cos(_))
 }
 
 /// The angle a such that this atom is cos(a).
-fn as_cosine(a: &Atom) -> Option<Canon> {
+pub fn as_cosine(a: &Atom) -> Option<Canon> {
     match a {
         Atom::Cos(x) => Some(x.clone()),
         Atom::Sin(x) => Some(x.add(&Canon::num_pi(ratio(-1, 2)))),
@@ -34,7 +36,7 @@ fn as_cosine(a: &Atom) -> Option<Canon> {
 }
 
 /// Rewrites products of waves as sums. Waves in denominators are left where they are.
-fn product_to_sum(x: &Canon) -> Res<Canon> {
+pub fn product_to_sum(x: &Canon) -> Res<Canon> {
     let mut out = Canon::default();
     for (m, q) in &x.0 {
         let (waves, rest): (Mono, Mono) =
@@ -202,9 +204,48 @@ pub fn alternatives(x: &Canon) -> Vec<Canon> {
     out
 }
 
-/// Every angle as a multiple of a shared one, if that changes anything.
+/// x with every angle a multiple of a shared one.
 pub fn with_common_angle(x: &Canon) -> Option<Canon> {
-    x.0.keys().flatten().any(|(a, _)| is_wave(a)).then(|| common_angle(x, false).ok())?.filter(|y| y != x)
+    x.0.keys().flatten().any(|(a, _)| is_wave(a)).then(|| common_angle(x, false).ok())?
+}
+
+/// Ways to write x as a polynomial in one sine, each with that sine. Its place is taken by
+/// `Atom::Unknown`, as even powers of a sine itself always turn into cosines.
+pub fn in_one_sine(x: &Canon) -> Vec<(Canon, Canon)> {
+    let squared = x.0.keys().flatten().filter_map(|(a, e)| match a {
+        Atom::Cos(u) if *e >= int(2) => Some(u.clone()),
+        _ => None,
+    });
+    let angles: BTreeSet<Canon> = squared.collect();
+    let degree = |m: &Mono| m.iter().filter(|(a, _)| is_wave(a)).map(|(_, e)| e.abs()).sum::<Q>();
+    if x.0.keys().any(|m| degree(m) > int(MAX_SINE_DEGREE)) {
+        return vec![];
+    }
+    let plain = |a: Atom, e: Q| Canon(BTreeMap::from([(single(a, e), Q::one())]));
+    let write = |u: &Canon| -> Res<Canon> {
+        let square = Canon::num(Q::one()).add(&plain(Atom::Unknown, int(2)).scale(&int(-1)));
+        let mut out = Canon::default();
+        for (m, q) in &x.0 {
+            let mut term = Canon::num(q.clone());
+            for (atom, e) in m {
+                let factor = match atom {
+                    Atom::Sin(v) if v == u => plain(Atom::Unknown, e.clone()),
+                    Atom::Cos(v) if v == u && e.is_positive() && e.is_integer() => {
+                        let pairs = (e / int(2)).floor();
+                        let left = e - &pairs * int(2);
+                        let rest = if left.is_zero() { Canon::num(Q::one()) } else { plain(atom.clone(), left) };
+                        square.pow(&pairs)?.mul_plain(&rest)?
+                    }
+                    _ => plain(atom.clone(), e.clone()),
+                };
+                term = term.mul_plain(&factor)?;
+            }
+            out = out.add(&term);
+        }
+        Ok(out)
+    };
+    let sine = |u: &Canon| plain(Atom::Sin(u.clone()), Q::one());
+    angles.iter().filter_map(|u| Some((write(u).ok()?, sine(u)))).collect()
 }
 
 /// Waves of one angle shifted by three or more different fractions of π depend on each

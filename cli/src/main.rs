@@ -20,9 +20,9 @@ With no expression, opens a prompt, or reads one expression per line from a pipe
 
 const HELP: &str = "\
 Tab / Shift+Tab  next / previous form      Alt+M   more digits      Ctrl+D  quit
-Operators  + - * / ^ and implied products such as 2pi
+Operators  + - * / ^ ! % mod and implied products such as 2pi
 Functions  sqrt cbrt root(x, n) exp ln log2 log10 sin cos tan asin acos atan
-           sinh cosh tanh abs
+           sinh cosh tanh asinh acosh atanh abs
 Constants  pi e; angles are in radians, or write sin(30 deg)
 Names      x = 3/4 stores a value; ans is the last answer";
 

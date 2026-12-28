@@ -3,7 +3,7 @@
 use crate::canon::{Canon, canon_direct, factor};
 use crate::expr::{Expr, Q, int};
 use crate::numeric::Decimal;
-use crate::{Error, arctan, denest, forms, hyperbolic, logs, numeric, trig};
+use crate::{Error, arctan, denest, forms, hyperbolic, logs, numeric, trig, waves};
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::{One, Signed, Zero};
@@ -85,7 +85,9 @@ fn rewrites(value: &Canon) -> Vec<Expr> {
     }
     out.extend(value.sine_root());
     out.extend(arctan::single_calls(value));
+    out.extend(waves::rewrites(value));
     out.extend(logs::joined(value));
+    out.extend(logs::gathered(value));
     out.extend(hyperbolic::rewrite(value));
     out.extend(denest::add_roots(value).map(|x| x.to_expr()));
     out.retain(|x| x.size() <= MAX_SEARCH_SIZE);

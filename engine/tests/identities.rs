@@ -599,3 +599,115 @@ fn hidden_squares_and_shifted_angles() {
         ("sqrt(cosh(1) + 1)", "√2·cosh(1/2)"),
     ]);
 }
+
+#[test]
+fn angles_from_combined_tangents() {
+    check(&[
+        ("atan((1 + tan(1/2))/(1 - tan(1/2)))", "(2 + π)/4"),
+        ("atan((tan(1) + 1/2)/(1 - tan(1)/2))", "1 + atan(1/2)"),
+        // The answer has to come back between −π/2 and π/2.
+        ("atan((sin(1) + sin(3))/(cos(1) + cos(3)))", "2 - π"),
+        ("atan((1 - cos(1))/sin(1))", "1/2"),
+    ]);
+    assert_ne!(simplest("atan((1 + tan(1/2))/(1 - tan(1/2)) + 1e-40)"), "(2 + π)/4");
+}
+
+#[test]
+fn fewer_waves() {
+    check(&[
+        ("tan(1) + tan(2) + tan(1)tan(2)tan(3)", "tan(3)"),
+        ("(2sin(1) + 2sin(3))/(cos(1) + cos(3))", "2tan(2)"),
+        ("sin(1)/(1 + cos(1))", "tan(1/2)"),
+        ("(1 + tan(1))/(1 - tan(1))", "tan(1 + π/4)"),
+        ("1/sin(2) + 1/tan(2)", "1/tan(1)"),
+        ("1/cos(1) - cos(1)", "sin(1)·tan(1)"),
+        ("sin(1) + sqrt(3)cos(1)", "2sin(1 + π/3)"),
+        ("sin(1) + cos(1)", "cos(1) + sin(1)"),
+        ("1 + 2cos(2) + 2cos(4) + 2cos(6)", "sin(7)/sin(1)"),
+        ("cos(1) - cos(2) + cos(3) - cos(4)", "sin(2)·sin(5/2)/cos(1/2)"),
+    ]);
+    assert!(views("cos(1)cos(2)cos(4)").contains(&"sin(8)/(8sin(1))".into()));
+}
+
+#[test]
+fn squares_of_sines() {
+    check(&[
+        ("sqrt(1 + 2sin(1) + sin(1)^2)", "1 + sin(1)"),
+        ("sqrt(sin(1) + 2 + 1/sin(1))", "√sin(1) + 1/√sin(1)"),
+        ("sqrt(4 - 4sin(4) + sin(4)^2)", "2 - sin(4)"),
+        ("ln(1 + 2sin(1) + sin(1)^2)", "2ln(1 + sin(1))"),
+        ("ln(1 + sin(1)) + ln(1 - sin(1))", "2ln(cos(1))"),
+        ("ln(cosh(2) + 1) - ln(2)", "2ln(cosh(1))"),
+        ("e^pi * 2^pi", "(2·e)^π"),
+    ]);
+}
+
+#[test]
+fn factorials_and_percentages() {
+    check(&[
+        ("5!", "120"),
+        ("0!", "1"),
+        ("-3!", "-6"),
+        ("2^3!", "64"),
+        ("√4!", "2√6"),
+        ("(3!)!", "720"),
+        ("(sin(1)^2 + cos(1)^2 + 2)!", "6"),
+        ("20%", "1/5"),
+        ("50 + 10%", "501/10"),
+        ("20% * 50", "10"),
+        ("4^50%", "2"),
+    ]);
+    let error = |text: &str| evaluate(text, &Vars::new()).unwrap_err();
+    for text in ["(1/2)!", "(-1)!", "pi!"] {
+        assert!(matches!(error(text), Error::Domain(_)), "{text}");
+    }
+    assert_eq!(error("1000000!"), Error::TooLarge);
+    for text in ["3!!", "7 % 3", "7 % (3)", "!3", "%"] {
+        assert!(matches!(error(text), Error::Parse(_)), "{text}");
+    }
+}
+
+#[test]
+fn inverse_hyperbolics() {
+    check(&[
+        ("asinh(1)", "ln(1 + √2)"),
+        ("asinh(-3/4)", "-ln(2)"),
+        ("asinh(sinh(2))", "2"),
+        ("acosh(cosh(-2))", "2"),
+        ("acosh(1)", "0"),
+        ("atanh(tanh(1))", "1"),
+        ("sinh(asinh(pi))", "π"),
+        ("cosh(arcosh(pi))", "π"),
+        ("tanh(artanh(1/pi))", "1/π"),
+        ("asinh(2) - acosh(sqrt(5))", "0"),
+    ]);
+    for text in ["acosh(1/2)", "acosh(-2)", "atanh(1)", "atanh(-3)"] {
+        let error = evaluate(text, &Vars::new()).unwrap_err();
+        assert!(error.to_string().contains("needs a number"), "{text}: {error}");
+    }
+}
+
+#[test]
+fn remainders() {
+    check(&[
+        ("7 mod 3", "1"),
+        ("mod(7, 3)", "1"),
+        ("6 mod 3", "0"),
+        // The result takes the sign of the divisor.
+        ("-7 mod 3", "2"),
+        ("7 mod -3", "-2"),
+        ("2 * 7 mod 4 + 1", "3"),
+        ("2^10 mod (3 + 4)", "2"),
+        ("7.5 mod 2", "3/2"),
+        ("10 mod pi", "10 - 3π"),
+        ("sqrt(8) mod sqrt(2)", "0"),
+        ("ln(8) mod ln(2)", "0"),
+        ("100! mod 101", "100"),
+    ]);
+    let error = |text: &str| evaluate(text, &Vars::new()).unwrap_err();
+    assert_eq!(error("7 mod 0"), Error::DivisionByZero);
+    assert_eq!(error("7 mod (sqrt(8) - 2sqrt(2))"), Error::DivisionByZero);
+    for text in ["mod(7)", "mod 3", "7 mod"] {
+        assert!(matches!(error(text), Error::Parse(_)), "{text}");
+    }
+}

@@ -19,6 +19,7 @@ mod real;
 mod roots;
 mod trig;
 mod views;
+mod waves;
 
 use expr::Expr;
 use views::Forms;

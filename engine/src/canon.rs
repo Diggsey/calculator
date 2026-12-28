@@ -4,7 +4,7 @@
 use crate::Error;
 use crate::denest::denest;
 use crate::expr::{Expr, Func, Q, int, ratio};
-use crate::factor::factorize;
+use crate::factor::{Factors, factorize, factorize_in};
 use crate::{arctan, field, numeric};
 use num_bigint::BigInt;
 use num_integer::Integer;
@@ -551,14 +551,7 @@ impl Canon {
             }
         }
         let whole = |x: &Canon, e: Q| settle(Q::one(), single(Atom::Sum(x.clone()), e));
-        let mut factors = factorize(self)?;
-        if factors.is_none()
-            && let Some(y) = crate::trig::with_common_angle(self)
-        {
-            // Multiple angles can hide a square: sin⁴x + 4cos²x = (1 + cos²x)².
-            factors = factorize(&y)?.filter(|f| f.sums.iter().any(|(_, k)| *k > 1));
-        }
-        let Some(factors) = factors else { return whole(self, q.clone()) };
+        let Some(factors) = self.factors()? else { return whole(self, q.clone()) };
         let mut out = factors.outer.pow(q)?;
         for (part, k) in factors.sums {
             let e = q * int(k);
@@ -569,6 +562,28 @@ impl Canon {
             out = out.mul(&power)?;
         }
         Ok(out)
+    }
+
+    /// The factors of a sum, including powers of sums that multiple angles hide:
+    /// sin⁴x + 4cos²x = (1 + cos²x)².
+    fn factors(&self) -> Res<Option<Factors>> {
+        let plain = factorize(self)?;
+        let has_power = |f: &Factors| f.sums.iter().any(|(_, k)| *k > 1);
+        if plain.as_ref().is_some_and(has_power) {
+            return Ok(plain);
+        }
+        let Some(y) = crate::trig::with_common_angle(self) else { return Ok(plain) };
+        if y != *self
+            && let Some(found) = factorize(&y)?.filter(has_power)
+        {
+            return Ok(Some(found));
+        }
+        for (polynomial, sine) in crate::trig::in_one_sine(&y) {
+            if let Some(found) = factorize_in(&polynomial, &sine)?.filter(has_power) {
+                return Ok(Some(found));
+            }
+        }
+        Ok(plain)
     }
 
     /// 1 + cos(2a) = (√2·cos a)² and 1 − cos(2a) = (√2·sin a)², which have no root as
@@ -701,7 +716,7 @@ impl Canon {
         Ok(None)
     }
 
-    fn ln(&self) -> Res<Canon> {
+    pub fn ln(&self) -> Res<Canon> {
         if self.sign()? <= 0 {
             return Err(Error::Domain("ln needs a number greater than zero"));
         }
@@ -717,7 +732,7 @@ impl Canon {
                 if let Some(root) = sum.half_angle_root()? {
                     return Ok(ln_rational(&scale).add(&root.size()?.ln()?.scale(&int(2))));
                 }
-                if let Some(factors) = factorize(&sum)? {
+                if let Some(factors) = sum.factors()? {
                     let mut out = ln_rational(&scale).add(&factors.outer.ln()?);
                     for (part, k) in factors.sums {
                         out = out.add(&part.ln()?.scale(&int(k)));

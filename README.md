@@ -22,6 +22,7 @@ Type `help` at the prompt for keys and functions.
   of π are zero, by how small they could be if they weren't.
 - `engine/src/trig.rs` proves trigonometric identities by turning products of sines and
   cosines into sums, which gives each value one standard form.
+- `engine/src/waves.rs` finds single functions equal to combinations of sines and cosines.
 - `engine/src/arctan.rs` handles asin, acos and atan, as angles of complex numbers.
 - `engine/src/hyperbolic.rs` writes powers of e as sinh, cosh and tanh where that is shorter.
 - `engine/src/logs.rs` proves relations between logarithms by undoing them a layer at a time.
