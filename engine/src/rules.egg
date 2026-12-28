@@ -1,0 +1,69 @@
+; An expression only reaches this file after the exact core has proved that every
+; divisor is nonzero and every logarithm's argument is positive, so an existing
+; negative power is itself evidence that its base is nonzero.
+(datatype E
+  (Num BigRat)
+  (Pi)
+  (Euler)
+  (Add E E)
+  (Mul E E)
+  (PowQ E BigRat)
+  (Pow E E)
+  (Ln E)
+  (Sin E)
+  (Cos E)
+  (Tan E)
+  (Asin E)
+  (Acos E)
+  (Atan E)
+  (Sinh E)
+  (Cosh E)
+  (Tanh E))
+
+; Strictly positive. Seeded with what interval arithmetic proved, and extended here.
+(relation Pos (E))
+
+(ruleset forms)
+
+(rule ((= e (Num q)) (> q (bigrat (bigint 0) (bigint 1)))) ((Pos e)) :ruleset forms)
+(rule ((= e (Add a b)) (Pos a) (Pos b)) ((Pos e)) :ruleset forms)
+(rule ((= e (Mul a b)) (Pos a) (Pos b)) ((Pos e)) :ruleset forms)
+(rule ((= e (PowQ a q)) (Pos a)) ((Pos e)) :ruleset forms)
+(rule ((= e (Pow a b)) (Pos a)) ((Pos e)) :ruleset forms)
+
+(rewrite (Add a b) (Add b a) :ruleset forms)
+(rewrite (Mul a b) (Mul b a) :ruleset forms)
+(birewrite (Add (Add a b) c) (Add a (Add b c)) :ruleset forms)
+(birewrite (Mul (Mul a b) c) (Mul a (Mul b c)) :ruleset forms)
+
+(rewrite (Add (Num a) (Num b)) (Num (+ a b)) :ruleset forms)
+(rewrite (Mul (Num a) (Num b)) (Num (* a b)) :ruleset forms)
+(rule ((= e (Add (Num z) a)) (= z (bigrat (bigint 0) (bigint 1)))) ((union e a)) :ruleset forms)
+(rule ((= e (Mul (Num o) a)) (= o (bigrat (bigint 1) (bigint 1)))) ((union e a)) :ruleset forms)
+
+(birewrite (Mul a (Add b c)) (Add (Mul a b) (Mul a c)) :ruleset forms)
+(rewrite (Add a (Mul a c)) (Mul a (Add (Num (bigrat (bigint 1) (bigint 1))) c)) :ruleset forms)
+
+(rewrite (Add a a) (Mul (Num (bigrat (bigint 2) (bigint 1))) a) :ruleset forms)
+
+; Splitting or joining a fractional power is only valid for positive bases.
+(rewrite (Mul (PowQ a q) (PowQ b q)) (PowQ (Mul a b) q) :when ((Pos a) (Pos b)) :ruleset forms)
+(rewrite (Mul (PowQ a p) (PowQ a q)) (PowQ a (+ p q)) :when ((Pos a)) :ruleset forms)
+(rewrite (Mul a (PowQ a q)) (PowQ a (+ q (bigrat (bigint 1) (bigint 1)))) :when ((Pos a)) :ruleset forms)
+(rewrite (PowQ (PowQ a p) q) (PowQ a (* p q)) :when ((Pos a)) :ruleset forms)
+(rule ((= e (PowQ a o)) (= o (bigrat (bigint 1) (bigint 1)))) ((union e a)) :ruleset forms)
+(rewrite (Mul (Pow a p) (Pow a q)) (Pow a (Add p q)) :when ((Pos a)) :ruleset forms)
+(rewrite (Mul (Pow a p) (Pow b p)) (Pow (Mul a b) p) :when ((Pos a) (Pos b)) :ruleset forms)
+
+(rewrite (Add (Ln a) (Ln b)) (Ln (Mul a b)) :when ((Pos a) (Pos b)) :ruleset forms)
+(rewrite (Mul (Num q) (Ln a)) (Ln (PowQ a q)) :when ((Pos a)) :ruleset forms)
+; Small whole powers of numbers, so that 2·ln(3) can become ln(9). `pow` is matched
+; rather than called in the action, where failing on a fractional q would be fatal.
+(rule ((= e (PowQ (Num a) q))
+       (<= q (bigrat (bigint 8) (bigint 1)))
+       (>= q (bigrat (bigint -8) (bigint 1)))
+       (= r (pow a q)))
+      ((union e (Num r))) :ruleset forms)
+
+(rule ((= e (Mul (Sin a) (PowQ (Cos a) q))) (= q (bigrat (bigint -1) (bigint 1)))) ((union e (Tan a))) :ruleset forms)
+(rule ((= e (Mul (Sinh a) (PowQ (Cosh a) q))) (= q (bigrat (bigint -1) (bigint 1)))) ((union e (Tanh a))) :ruleset forms)

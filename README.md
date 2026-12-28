@@ -1,0 +1,39 @@
+# calc
+
+An exact calculator. Numbers are kept as algebraic expressions and never rounded, and
+Tab cycles through different ways of writing the same result.
+
+    cargo run --release                          # interactive prompt
+    cargo run --release -- --all "sqrt(8) + 1/2" # every form, for scripts
+
+Type `help` at the prompt for keys and functions.
+
+## How it works
+
+- `engine/src/parse.rs` reads text into an exact expression (`0.1` is 1/10).
+- `engine/src/canon.rs` reduces it to a sum of products of irreducible parts. This decides
+  most equalities outright, including whether a divisor is zero.
+- `engine/src/forms.rs` and `rules.egg` use egglog to find other ways of writing the value.
+  "Simplest" is the cost function in `forms.rs`: few symbols, short integers, no roots in
+  denominators.
+- `engine/src/numeric.rs` computes decimals with a proven error bound, and double-checks
+  every form before it is shown.
+- `engine/src/algebraic.rs` proves that combinations of roots and of cosines of fractions
+  of π are zero, by how small they could be if they weren't.
+- `engine/src/trig.rs` proves trigonometric identities by turning products of sines and
+  cosines into sums, which gives each value one standard form.
+- `engine/src/arctan.rs` handles asin, acos and atan, as angles of complex numbers.
+- `engine/src/hyperbolic.rs` writes powers of e as sinh, cosh and tanh where that is shorter.
+- `engine/src/logs.rs` proves relations between logarithms by undoing them a layer at a time.
+- `engine/src/congruence.rs` combines functions whose inputs are proved to be related, so
+  equal inputs always give equal results.
+- `engine/src/roots.rs` proves relations between roots by raising both sides to a power.
+- `engine/src/factor.rs` factors sums as polynomials.
+- `engine/src/denest.rs` simplifies roots inside roots, by solving for the simpler form.
+- `engine/src/field.rs` finds roots of sums of roots, such as ∛(∛2 − 1), and perfect powers.
+- `engine/src/cyclotomic.rs` does exact arithmetic with cosines of fractions of π.
+- `engine/src/views.rs` applies every rewriting rule to every part of a value, hands the
+  results to the egglog search together, and labels the forms that come out.
+
+Some mixtures of roots, powers and the like are exactly zero but can't be recognised as such.
+Dividing by one reports "can't determine" instead of guessing.

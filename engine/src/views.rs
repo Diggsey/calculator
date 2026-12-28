@@ -1,0 +1,340 @@
+//! The different ways one number can be shown.
+
+use crate::canon::{Canon, canon_direct, factor};
+use crate::expr::{Expr, Q, int};
+use crate::numeric::Decimal;
+use crate::{Error, arctan, denest, forms, hyperbolic, logs, numeric, trig};
+use num_bigint::BigInt;
+use num_integer::Integer;
+use num_traits::{One, Signed, Zero};
+use std::collections::{HashSet, VecDeque};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct View {
+    pub label: &'static str,
+    pub text: String,
+}
+
+pub enum Forms {
+    Listed(Vec<(&'static str, Expr)>),
+    Number(Q),
+}
+
+/// Past this size the search is skipped and only the direct forms are shown.
+const MAX_SEARCH_SIZE: usize = 60;
+const MAX_PERIOD: usize = 30;
+/// The most sub-expressions that rules are applied to.
+const MAX_PARTS: usize = 16;
+/// How many of the simplest forms are checked for being a plain number.
+const MAX_CHECKED: usize = 4;
+
+/// The kind of form, judged by its outermost shape.
+fn shape(x: &Expr) -> &'static str {
+    match x {
+        Expr::Add(xs) => {
+            let bracketed = |x: &Expr| matches!(x, Expr::Mul(ys) if ys.iter().any(|y| matches!(y, Expr::Add(_))));
+            if xs.iter().any(bracketed) { "partly expanded" } else { "expanded" }
+        }
+        Expr::Mul(xs) => {
+            if matches!(&xs[0], Expr::Num(q) if !q.is_integer()) {
+                "single fraction"
+            } else if matches!(&xs[..], [Expr::Num(q), Expr::Add(_)] if *q == int(-1)) {
+                "partly expanded"
+            } else if xs.iter().any(|x| matches!(x, Expr::Add(_))) {
+                "factored"
+            } else {
+                "product"
+            }
+        }
+        _ => "compact",
+    }
+}
+
+fn positive_parts(x: &Expr, out: &mut Vec<Expr>) {
+    if !matches!(x, Expr::Num(_) | Expr::Pi | Expr::E)
+        && !out.contains(x)
+        && numeric::sign_within(x, 128) == Some(1)
+    {
+        out.push(x.clone());
+    }
+    for c in x.children() {
+        positive_parts(c, out);
+    }
+}
+
+/// Other ways to write one value, from every rule that can rewrite rather than only prove.
+fn rewrites(value: &Canon) -> Vec<Expr> {
+    let mut out = vec![value.to_expr()];
+    out.extend(value.factored());
+    for other in trig::alternatives(value) {
+        out.push(other.to_expr());
+        out.extend(other.factored());
+    }
+    if let Some((top, bottoms)) = trig::single_fraction(value) {
+        let mut tops = vec![top.to_expr()];
+        tops.extend(top.factored());
+        for top in tops {
+            for bottom in &bottoms {
+                out.push(Expr::Mul(vec![top.clone(), bottom.to_expr().powq(int(-1))]).tidy());
+                // Also with each factor under its own power, so they can cancel separately.
+                if let Ok(inverse) = bottom.pow(&int(-1)) {
+                    out.push(Expr::Mul(vec![top.clone(), inverse.to_expr()]).tidy());
+                }
+            }
+        }
+    }
+    out.extend(value.sine_root());
+    out.extend(arctan::single_calls(value));
+    out.extend(logs::joined(value));
+    out.extend(hyperbolic::rewrite(value));
+    out.extend(denest::add_roots(value).map(|x| x.to_expr()));
+    out.retain(|x| x.size() <= MAX_SEARCH_SIZE);
+    out
+}
+
+/// Applies the rules to each part of the expressions as well as to the whole, so that
+/// the search can combine a rewrite in one place with a different one elsewhere. The
+/// pieces of what the rules produce are left alone, as they are in simplest terms already.
+fn part_rewrites(whole: &Expr) -> Vec<Vec<Expr>> {
+    let mut seen = HashSet::new();
+    let mut queue: VecDeque<Expr> = whole.children().into_iter().cloned().collect();
+    let mut out = vec![];
+    while let Some(x) = queue.pop_front() {
+        if out.len() >= MAX_PARTS || x.children().is_empty() || !seen.insert(x.clone()) {
+            continue;
+        }
+        queue.extend(x.children().into_iter().cloned());
+        let Ok(value) = canon_direct(&x) else { continue };
+        let mut equal = rewrites(&value);
+        equal.retain(|y| *y != x);
+        equal.dedup();
+        if !equal.is_empty() {
+            equal.insert(0, x);
+            out.push(equal);
+        }
+    }
+    out
+}
+
+/// Every way found of writing `value`.
+fn search(value: &Canon) -> Vec<Expr> {
+    let expanded = value.to_expr();
+    if expanded.size() > MAX_SEARCH_SIZE {
+        let mut seeds = vec![expanded];
+        seeds.extend(value.factored());
+        return seeds;
+    }
+    let seeds = rewrites(value);
+    let parts = part_rewrites(&expanded);
+    let mut positive = vec![];
+    seeds.iter().chain(parts.iter().flatten()).for_each(|s| positive_parts(s, &mut positive));
+    forms::equal_forms(&seeds, &parts, &positive)
+}
+
+/// The plain number that one of these forms works out to, such as 0 for ln(1).
+fn number_among<'a>(value: &Canon, forms: impl IntoIterator<Item = &'a Expr>) -> Option<Q> {
+    let q = forms.into_iter().take(MAX_CHECKED).find_map(|x| canon_direct(x).ok()?.as_num())?;
+    let agrees = numeric::agree(&value.to_expr(), &Expr::Num(q.clone())) != Some(false);
+    agrees.then_some(q)
+}
+
+/// Whether the search shows that `value` is zero.
+pub fn hidden_zero(value: &Canon) -> bool {
+    number_among(value, &search(value)).is_some_and(|q| q.is_zero())
+}
+
+/// Exact forms with their labels, simplest first. Also returns a plain number equal to
+/// `value` if the search exposed one that `value` itself doesn't show.
+pub fn exact(original: &Expr, value: &Canon) -> Result<Forms, Error> {
+    let expanded = value.to_expr();
+    // The exact core and this check share no code beyond the expression type.
+    if numeric::agree(original, &expanded) == Some(false) {
+        return Err(Error::Internal);
+    }
+    if matches!(expanded, Expr::Num(_)) {
+        return Ok(Forms::Listed(vec![("simplest", expanded)]));
+    }
+    let mut found = search(value);
+    if let Some(q) = number_among(value, &found) {
+        return Ok(Forms::Number(q));
+    }
+    found.sort_by_cached_key(|x| (forms::cost(x), x.to_string()));
+    // What was typed is only worth showing if nothing found is as simple.
+    let entered = original.tidy();
+    if forms::cost(&entered) < forms::cost(&found[0]) {
+        found.insert(0, entered);
+    }
+
+    let mut out: Vec<(&'static str, Expr)> = vec![];
+    let mut shapes = vec![];
+    // How much longer than the simplest a form can be and still be worth offering.
+    let least = forms::cost(&found[0]);
+    let ceiling = |shape| match shape {
+        "expanded" => u64::MAX,
+        "factored" | "product" => 2 * least + 6,
+        _ => 3 * least / 2 + 5,
+    };
+    for x in found {
+        let s = shape(&x);
+        let useful = s != "partly expanded" && forms::cost(&x) <= ceiling(s);
+        let wanted = out.is_empty() || (useful && !shapes.contains(&s));
+        if !wanted || numeric::agree(&expanded, &x) == Some(false) {
+            continue;
+        }
+        let label = if out.is_empty() { "simplest" } else { s };
+        shapes.push(s);
+        out.push((label, x));
+    }
+    Ok(Forms::Listed(out))
+}
+
+/// Forms that only make sense for a rational number.
+pub fn rational(q: &Q) -> Vec<View> {
+    let mut out = vec![];
+    let sign = if q.is_negative() { "-" } else { "" };
+    let (n, d) = (q.numer().abs(), q.denom().clone());
+    if !d.is_one() && n > d {
+        let (whole, rest) = n.div_rem(&d);
+        out.push(View { label: "mixed number", text: format!("{sign}{whole} {rest}/{d}") });
+    }
+    if let Some(text) = repeating(&n, &d) {
+        out.push(View { label: "repeating decimal", text: format!("{sign}{text}") });
+    }
+    if let Some(text) = prime_factors(&n, &d) {
+        out.push(View { label: "prime factors", text: format!("{sign}{text}") });
+    }
+    out
+}
+
+fn repeating(n: &BigInt, d: &BigInt) -> Option<String> {
+    let mut odd = d.clone();
+    let mut lead = 0;
+    for p in [2u32, 5] {
+        let mut k = 0;
+        while (&odd % p).is_zero() {
+            odd /= p;
+            k += 1;
+        }
+        lead = lead.max(k);
+    }
+    if odd.is_one() || lead > MAX_PERIOD {
+        return None; // terminating, or too long to read
+    }
+    let (whole, mut rest) = n.div_rem(d);
+    let mut digit = || {
+        let (q, r) = (&rest * 10u32).div_rem(d);
+        rest = r;
+        (q.to_string(), rest.clone())
+    };
+    let start: String = (0..lead).map(|_| digit().0).collect();
+    let mut cycle = String::new();
+    let mut first = None;
+    for _ in 0..=MAX_PERIOD {
+        let (text, state) = digit();
+        if first.as_ref() == Some(&state) {
+            return Some(format!("{whole}.{start}({cycle})"));
+        }
+        first.get_or_insert(state);
+        cycle.push_str(&text);
+    }
+    None
+}
+
+fn prime_factors(n: &BigInt, d: &BigInt) -> Option<String> {
+    let limit = BigInt::from(10_000_000_000u64); // factor() is complete below this
+    if n.is_zero() || *n >= limit || *d >= limit {
+        return None;
+    }
+    let (top, bottom) = (factor(n), factor(d));
+    if top.iter().chain(&bottom).map(|f| f.1).sum::<u32>() < 2 || top.len() + bottom.len() == 0 {
+        return None;
+    }
+    let side = |fs: &[(BigInt, u32)]| {
+        let parts: Vec<String> =
+            fs.iter().map(|(p, k)| if *k == 1 { p.to_string() } else { format!("{p}^{k}") }).collect();
+        if parts.is_empty() { "1".into() } else { parts.join("·") }
+    };
+    Some(match bottom.len() {
+        0 => side(&top),
+        1 => format!("{}/{}", side(&top), side(&bottom)),
+        _ => format!("{}/({})", side(&top), side(&bottom)),
+    })
+}
+
+/// Decimal text to `significant` digits. A trailing `…` means more digits follow.
+pub fn decimal(value: &Canon, significant: usize) -> String {
+    let x = value.to_expr();
+    let significant = significant.max(1);
+    if let Expr::Num(q) = &x {
+        if q.is_integer() && q.numer().bits() < 70 {
+            return q.to_string();
+        }
+        if let Some(text) = terminating(q, significant) {
+            return text;
+        }
+    }
+    let mut d = numeric::decimal(&x, significant);
+    // Show the whole part in full, plus two places, unless it needs scientific notation.
+    if let Decimal::Digits { exponent, .. } = d
+        && exponent < MAX_PLAIN
+        && exponent + 1 >= significant as i64
+    {
+        d = numeric::decimal(&x, exponent as usize + 3);
+    }
+    decimal_text(&d)
+}
+
+/// Numbers from 10^21 up, or below 10^-6, use scientific notation.
+const MAX_PLAIN: i64 = 21;
+
+fn decimal_text(d: &Decimal) -> String {
+    match d {
+        Decimal::Digits { negative, digits, exponent, certain } => {
+            let sign = if *negative { "-" } else { "" };
+            let about = if *certain { "" } else { "≈ " };
+            let body = if *exponent >= MAX_PLAIN || *exponent < -6 {
+                format!("{}.{}…×10^{exponent}", &digits[..1], &digits[1..])
+            } else if *exponent < 0 {
+                format!("0.{}{digits}…", "0".repeat((-exponent - 1) as usize))
+            } else if digits.len() > *exponent as usize + 1 {
+                let (whole, part) = digits.split_at(*exponent as usize + 1);
+                format!("{whole}.{part}…")
+            } else {
+                // Only an exponent that was cut short: 123… × a power of ten.
+                format!("{}.{}…×10^{exponent}", &digits[..1], &digits[1..])
+            };
+            format!("{about}{sign}{body}")
+        }
+        Decimal::Power { negative, exponent } => {
+            format!("{}10^({})", if *negative { "-" } else { "" }, decimal_text(exponent))
+        }
+        Decimal::NearZero { places } => {
+            format!("0.000… (zero to at least {places} places, but not proved to be exactly zero)")
+        }
+        Decimal::Unknown => "can't be worked out: it would need too many digits of precision".into(),
+    }
+}
+
+fn terminating(q: &Q, significant: usize) -> Option<String> {
+    let mut d = q.denom().clone();
+    let mut places = 0u32;
+    while !d.is_one() {
+        let g = d.gcd(&BigInt::from(10));
+        if g.is_one() {
+            return None;
+        }
+        d /= g;
+        places += 1;
+        if places > 60 {
+            return None;
+        }
+    }
+    let scaled = (q * Q::from_integer(BigInt::from(10).pow(places))).to_integer().abs().to_string();
+    if places == 0 || scaled.len() > significant || places as usize > significant + 6 {
+        return None;
+    }
+    let padded = format!("{scaled:0>width$}", width = places as usize + 1);
+    let (whole, part) = padded.split_at(padded.len() - places as usize);
+    Some(format!("{}{whole}.{part}", if q.is_negative() { "-" } else { "" }))
+}
+

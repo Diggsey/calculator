@@ -1,0 +1,149 @@
+mod session;
+
+use reedline::{
+    EditCommand, Emacs, KeyCode, KeyModifiers, Prompt, PromptEditMode, PromptHistorySearch,
+    Reedline, ReedlineEvent, Signal, default_emacs_keybindings,
+};
+use session::Session;
+use std::borrow::Cow;
+use std::io::{BufRead, IsTerminal, stdin};
+use std::process::ExitCode;
+
+const USAGE: &str = "\
+Usage: calc [OPTIONS] [EXPRESSION]...
+
+With no expression, opens a prompt, or reads one expression per line from a pipe.
+
+  -a, --all         print every form, not just the simplest
+  -d, --digits N    significant digits in decimals (default 12, at most 1000)
+  -h, --help        show this help";
+
+const HELP: &str = "\
+Tab / Shift+Tab  next / previous form      Alt+M   more digits      Ctrl+D  quit
+Operators  + - * / ^ and implied products such as 2pi
+Functions  sqrt cbrt root(x, n) exp ln log2 log10 sin cos tan asin acos atan
+           sinh cosh tanh abs
+Constants  pi e; angles are in radians, or write sin(30 deg)
+Names      x = 3/4 stores a value; ans is the last answer";
+
+struct Line(Option<String>);
+
+impl Prompt for Line {
+    fn render_prompt_left(&self) -> Cow<'_, str> {
+        self.0.as_ref().map_or("".into(), |s| format!("{s}\n").into())
+    }
+    fn render_prompt_right(&self) -> Cow<'_, str> {
+        "".into()
+    }
+    fn render_prompt_indicator(&self, _: PromptEditMode) -> Cow<'_, str> {
+        "> ".into()
+    }
+    fn render_prompt_multiline_indicator(&self) -> Cow<'_, str> {
+        "  ".into()
+    }
+    fn render_prompt_history_search_indicator(&self, search: PromptHistorySearch) -> Cow<'_, str> {
+        format!("(search: {}) ", search.term).into()
+    }
+}
+
+fn prompt(digits: usize) -> std::io::Result<()> {
+    let mut keys = default_emacs_keybindings();
+    let mut bind = |modifier, code, command: &str| {
+        keys.add_binding(modifier, code, ReedlineEvent::ExecuteHostCommand(command.into()));
+    };
+    bind(KeyModifiers::NONE, KeyCode::Tab, "next");
+    bind(KeyModifiers::SHIFT, KeyCode::BackTab, "previous");
+    bind(KeyModifiers::ALT, KeyCode::Char('m'), "digits");
+    let mut editor = Reedline::create().with_edit_mode(Box::new(Emacs::new(keys)));
+    let mut session = Session::new(digits);
+    session.show("Exact calculator. Type help for keys and functions.");
+    loop {
+        match editor.read_line(&Line(session.status()))? {
+            Signal::Success(line) => match line.trim() {
+                "" => {}
+                "help" | "?" => session.show(HELP),
+                "quit" | "exit" => return Ok(()),
+                line => {
+                    let _ = session.enter(line); // the status line shows any error
+                }
+            },
+            Signal::HostCommand(command) => match command.as_str() {
+                "next" => session.next(),
+                "previous" => session.previous(),
+                _ => session.more_digits(),
+            },
+            Signal::CtrlC(_) => editor.run_edit_commands(&[EditCommand::Clear]),
+            _ => return Ok(()),
+        }
+    }
+}
+
+/// Prints one result, returning whether it succeeded.
+fn print(session: &mut Session, text: &str, all: bool) -> bool {
+    match session.enter(text) {
+        Ok(views) if all => {
+            views.iter().for_each(|v| println!("{:<18} {}", v.label, v.text));
+            true
+        }
+        Ok(views) => {
+            println!("{}", views[0].text);
+            true
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            false
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    let (mut all, mut digits, mut inputs) = (false, engine::DEFAULT_DIGITS, vec![]);
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-a" | "--all" => all = true,
+            "-h" | "--help" => {
+                println!("{USAGE}\n\n{HELP}");
+                return ExitCode::SUCCESS;
+            }
+            "-d" | "--digits" => match args.next().and_then(|n| n.parse().ok()) {
+                Some(n) if (1..=1000).contains(&n) => digits = n,
+                _ => {
+                    eprintln!("error: --digits needs a number from 1 to 1000");
+                    return ExitCode::from(2);
+                }
+            },
+            _ if arg.starts_with("--") => {
+                eprintln!("error: unknown option {arg}\n\n{USAGE}");
+                return ExitCode::from(2);
+            }
+            _ => inputs.push(arg), // may start with '-', as in -2+3
+        }
+    }
+
+    let mut session = Session::new(digits);
+    let mut ok = true;
+    if !inputs.is_empty() {
+        for text in &inputs {
+            ok &= print(&mut session, text, all);
+        }
+    } else if stdin().is_terminal() {
+        if let Err(e) = prompt(digits) {
+            eprintln!("error: {e}");
+            ok = false;
+        }
+    } else {
+        for line in stdin().lock().lines() {
+            match line {
+                Ok(line) if line.trim().is_empty() => {}
+                Ok(line) => ok &= print(&mut session, &line, all),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    ok = false;
+                    break;
+                }
+            }
+        }
+    }
+    if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
