@@ -9,8 +9,8 @@
 //! another reading, or as many, giving a difference.
 
 use crate::canon::canon;
-use crate::expr::{Expr, Func, Q, int, ratio};
-use crate::units::{Dimension, FREQUENCY, Scale, Unit, ratio_logarithm};
+use crate::expr::{Expr, Q, int, ratio};
+use crate::units::{Dimension, FREQUENCY, Logarithm, Scale, Unit, ratio_of_kind};
 use crate::{Error, functions};
 use num_traits::{One, Zero};
 
@@ -41,11 +41,6 @@ fn scaled(x: Expr, scale: Expr) -> Expr {
     if scale == Expr::int(1) { x } else { Expr::Mul(vec![x, scale]) }
 }
 
-/// e^(n·x)
-fn exponential(n: i64, x: Expr) -> Expr {
-    Expr::E.pow(Expr::Mul(vec![Expr::int(n), x]))
-}
-
 impl Quantity {
     /// `number` of `unit`.
     pub(crate) fn new(number: Expr, unit: Unit) -> Quantity {
@@ -68,9 +63,10 @@ impl Quantity {
         Quantity { value, dimension: unit.dimension(), kind: None, unit }
     }
 
-    /// Gives a number a unit. Something that already has one is multiplied by it.
+    /// Gives a number a unit. Something that already has one is multiplied by it, except
+    /// that an angle is a number here: asin(1/3) m is a length.
     pub(crate) fn measured_in(self, unit: Unit) -> Res<Quantity> {
-        if self.is_plain() && self.unit.is_none() {
+        if self.dimension.is_number() {
             return Ok(Quantity::new(self.value, unit));
         }
         Quantity::product(vec![self, Quantity::new(Expr::int(1), unit)])
@@ -114,7 +110,7 @@ impl Quantity {
     /// An error if this is a reading, saying what can't be done to one.
     pub(crate) fn amount(&self, action: &str) -> Res<()> {
         match self.reading() {
-            Some(s) => error(format!("can't {action} {}; convert it first, as in x to {}", self.describe(), s.measures)),
+            Some(s) => error(format!("can't {action} {}; convert it first, as in x to {}", self.describe(), s.unit())),
             None => Ok(()),
         }
     }
@@ -182,7 +178,7 @@ impl Quantity {
             0 => difference,
             _ => {
                 let what = scale.reads.split_once(' ').map_or(scale.reads, |(_, name)| name);
-                let (unit, difference, other) = (&reading.unit, scale.difference, scale.measures);
+                let (unit, difference, other) = (&reading.unit, scale.difference, scale.unit());
                 return error(if count > 1 {
                     format!("can't add one {what} ({unit}) to another; add {difference}, convert to {other}, or use mean")
                 } else {
@@ -200,8 +196,15 @@ impl Quantity {
         }
         xs.iter().try_for_each(|x| x.amount("multiply or divide"))?;
         let value = Expr::Mul(xs.iter().map(|x| x.value.clone()).collect());
+        if xs.iter().all(Quantity::is_plain) {
+            // Twice a ratio of amplitudes is still one, and so are two multiplied together.
+            let mut ratios = xs.into_iter().filter(|x| ratio_of_kind(x.kind).is_some());
+            let Some(first) = ratios.next() else { return Ok(value.into()) };
+            let same = ratios.all(|x| x.kind == first.kind);
+            return Ok(if same { Quantity { value, ..first } } else { value.into() });
+        }
         let mut with_units = xs.into_iter().filter(|x| !x.is_plain());
-        let Some(mut out) = with_units.next() else { return Ok(value.into()) };
+        let mut out = with_units.next().expect("one isn't plain");
         for x in with_units {
             out.dimension = out.dimension.times(&x.dimension);
             out.unit = out.unit.times(&x.unit);
@@ -225,6 +228,9 @@ impl Quantity {
     fn powq(self, k: &Q) -> Res<Quantity> {
         self.amount(if *k == int(-1) { "divide by" } else { "raise to a power" })?;
         let value = self.value.powq(k.clone());
+        if *k == int(-1) && ratio_of_kind(self.kind).is_some() {
+            return Ok(Quantity { value, ..self });
+        }
         let dimension = self.dimension.power(k);
         // Joining it to nothing gives fractional powers a chance to be tidied.
         let unit = self.unit.power(k).times(&Unit::none());
@@ -260,27 +266,31 @@ impl Quantity {
     /// The amount that a reading stands for, such as a power for a level.
     fn measured(self, scale: &Scale) -> Quantity {
         let value = match scale.logarithm {
-            Some(n) => exponential(n, self.value),
+            Some(l) => l.undo(self.value),
             None => self.value,
         };
-        Quantity::new(value, Unit::named(scale.measures).expect("it is in the table"))
+        Quantity::new(value, scale.unit())
     }
 
     /// Takes the logarithm that a gain or level is held as, for a ratio or power.
-    fn logarithm(&self, n: i64, unit: Unit) -> Res<Quantity> {
+    fn logarithm(&self, logarithm: Logarithm, measured_in: &Unit, unit: Unit) -> Res<Quantity> {
         if canon(&self.value)?.sign()? <= 0 {
             return error(format!("only something above zero can be converted to {unit}"));
         }
-        let value = Expr::Mul(vec![Expr::Num(ratio(1, n)), Expr::call(Func::Ln, self.value.clone())]);
+        let value = logarithm.of(self.number(measured_in));
         Ok(Quantity { value, dimension: unit.dimension(), kind: None, unit })
     }
 
     /// The same thing in another unit, which may be one for a different kind of thing.
     pub(crate) fn to(self, unit: Unit) -> Res<Quantity> {
-        let hint = if self.is_plain() && unit.dimension().is_gain() || self.dimension.is_gain() && unit.dimension().is_none() {
-            "; say which ratio it is, with power_ratio or amplitude_ratio"
-        } else {
-            ""
+        let ratios = |a: &Dimension, b: &Dimension| {
+            let names: Vec<_> = a.ratios().filter(|_| b.is_none()).map(|r| r.symbol).collect();
+            names.join(" or ")
+        };
+        let (from, to) = (&self.dimension, unit.dimension());
+        let hint = match ratios(from, &to) + &ratios(&to, from) {
+            names if names.is_empty() => names,
+            names => format!("; say what the ratio is of, with {names}"),
         };
         let refuse = |from: &Quantity, unit: &Unit| {
             let target = Quantity::new(Expr::int(1), unit.clone());
@@ -297,22 +307,32 @@ impl Quantity {
                 return amount.to(unit);
             }
             (None, Some(b)) if !self.unit.is_difference() => {
-                let amount = Unit::named(b.measures).expect("it is in the table");
+                let amount = b.unit();
                 if self.dimension != amount.dimension() {
                     return refuse(&self, &unit);
                 }
                 return match b.logarithm {
-                    Some(n) => self.logarithm(n, unit),
+                    Some(l) => self.logarithm(l, &amount, unit),
                     None => Ok(Quantity { unit, ..self }),
                 };
             }
             _ => return refuse(&self, &unit),
         }
-        match (ratio_logarithm(self.kind), ratio_logarithm(unit.kind())) {
-            (Some(n), None) if unit.dimension().is_gain() => return self.logarithm(n, unit),
-            (None, Some(n)) if self.dimension.is_gain() => return Ok(Quantity::new(exponential(n, self.value), unit)),
+        // Only frequencies have intervals, so a plain number will do for the ratio.
+        let interval = (self.is_plain() && self.kind.is_none() && to.ratios().count() == 1).then(|| to.ratios().next());
+        match (interval.flatten().or(ratio_of_kind(self.kind)), ratio_of_kind(unit.kind())) {
+            (Some(r), None) if to.ratios().any(|x| x.symbol == r.symbol) => {
+                return self.logarithm(r.logarithm, &Unit::none(), unit);
+            }
+            (None, Some(r)) if self.dimension.ratios().any(|x| x.symbol == r.symbol) => {
+                return Ok(Quantity::new(r.logarithm.undo(self.value), unit));
+            }
+            (Some(a), Some(b)) if a.powers != b.powers => return refuse(&self, &unit),
             // Powers go as the square of amplitudes.
-            (Some(a), Some(b)) if a != b => return Ok(Quantity::new(self.value.powq(ratio(b, a)), unit)),
+            (Some(a), Some(b)) if a.symbol != b.symbol => {
+                let k = ratio(b.logarithm.times, a.logarithm.times);
+                return Ok(Quantity::new(self.value.powq(k), unit));
+            }
             _ => {}
         }
         self.rescaled(unit, refuse)

@@ -208,6 +208,8 @@ fn angles() {
         ("sqrt(4 rad^2)", "2 rad"),
         ("180° / (1 turn)", "1/2"),
         ("cos(60°) m", "(1/2) m"),
+        ("asin(1/2) m", "(π/6) m"),
+        ("30 deg m", "30°·m"),
         // In a larger unit, radians stay until they are taken out.
         ("2 m * 3 rad", "6 m·rad"),
         ("2 m * 3 rad to m", "6 m"),
@@ -383,6 +385,11 @@ fn gains() {
         ("20 dB to Np", "ln(10) Np"),
         ("ln(10) Np to dB", "20 dB"),
         ("0.5 Np to power_ratio", "e power_ratio"),
+        ("2 * (3 amplitude_ratio) to power_ratio", "36 power_ratio"),
+        ("(2 amplitude_ratio) * (3 amplitude_ratio) to power_ratio", "36 power_ratio"),
+        ("1 / (2 amplitude_ratio) to power_ratio", "(1/4) power_ratio"),
+        ("(6 amplitude_ratio) / 2 to power_ratio", "9 power_ratio"),
+        ("5 V * (20 dB to amplitude_ratio)", "50 V"),
     ]);
     for text in [
         "3 dB * 3 dB", "(3 dB)^2", "5 dB^2", "sqrt(3 dB)", "exp(3 dB)", "ln(20 dB)", "3 dB + 1", "100 to dB",
@@ -413,5 +420,79 @@ fn levels() {
         "3 dB to dBm", "0 W to dBm", "-1 W to dBm", "2 * 30 dBm", "-174 dBm/Hz", "20 °C + 3 dB",
     ] {
         unit_error(text);
+    }
+}
+
+#[test]
+fn intervals() {
+    check(&[
+        ("1 octave to cent", "1200 cent"),
+        ("7 semitone + 50 cent", "(15/2) semitone"),
+        ("1 octave to frequency_ratio", "2 frequency_ratio"),
+        ("880 Hz / (440 Hz) to octave", "1 octave"),
+        ("1000 to decade", "3 decade"),
+        ("8 frequency_ratio to octave", "3 octave"),
+        ("440 Hz * (12 semitone to frequency_ratio)", "880 Hz"),
+        ("440 Hz * (3 semitone to frequency_ratio)", "440·2^(1/4) Hz"),
+        ("20 dB/decade * 2 decade", "40 dB"),
+        ("6 dB/octave * 3 octave", "18 dB"),
+        ("20 dB/decade to dB/octave to dB/decade", "20 dB/decade"),
+    ]);
+    for text in [
+        "1 octave * 1 octave", "1 octave + 3 dB", "1 octave + 1", "0 to octave", "100 power_ratio to octave",
+        "2 power_ratio to frequency_ratio", "1 octave to %", "1 octave to Hz", "440 Hz + 1 octave",
+    ] {
+        unit_error(text);
+    }
+}
+
+#[test]
+fn acidity() {
+    check(&[
+        ("7 pH to mol/L", "(1/10000000) mol/L"),
+        ("0.01 mol/L to pH", "2 pH"),
+        ("1 mmol/L to pH", "3 pH"),
+        ("7 pH - 4 pH", "3 ΔpH"),
+        ("7 pH - 1 ΔpH", "6 pH"),
+        ("7 pH + 1 deltapH", "8 pH"),
+        ("59 mV/ΔpH * (7 pH - 4 pH)", "177 mV"),
+        ("(3 pH to mol/L) + (3 pH to mol/L) to pH to mol/L", "(1/500) mol/L"),
+        ("mean(6 pH, 8 pH)", "7 pH"),
+    ]);
+    for text in ["7 pH + 7 pH", "2 * 7 pH", "7 pH + 1", "7 pH + 3 dB", "3 ΔpH to pH", "0 mol/L to pH", "7 pH to W"] {
+        unit_error(text);
+    }
+    assert_eq!(
+        unit_error("7 pH + 7 pH"),
+        "can't add one acidity reading (pH) to another; add ΔpH, convert to mol/L, or use mean"
+    );
+}
+
+/// Every exact form in every unit means the same thing when typed back in.
+#[test]
+fn everything_shown_can_be_read_back() {
+    let none = Vars::new();
+    for start in [
+        "sqrt(2)/3 to %", "2^(1/4) to %", "3 semitone to frequency_ratio", "asin(1/3) to deg", "asin(1/3)", "acos(1/3)^2", "asin(1/3) / (1 s) to Hz",
+        "asin(1/3) m", "-1/3 m", "(1 - sqrt(2)) °C",
+        "2 W to dBm", "(2 pi) °C", "(-sqrt(2)) °C", "(1/3e9) °C", "(-7/3) °F", "(1/3) pH", "2^(1/3) km/h", "3 dB to power_ratio", "20 dB/decade", "5 Hz", "7 MB/s",
+    ] {
+        let answer = evaluate(start, &none).unwrap_or_else(|e| panic!("{start}: {e}"));
+        let unit = answer.units().next().unwrap().to_string();
+        for i in 0..answer.units().len() {
+            for view in answer.views_in(i, 12).unwrap() {
+                if ["decimal", "mixed number", "repeating decimal"].contains(&view.label) {
+                    continue;
+                }
+                // A typed `asin(x) /s` is an angle divided by a time, so it is in rad/s.
+                if view.unit.starts_with('/') && view.number.contains("asin") {
+                    continue;
+                }
+                let text = if unit.is_empty() { view.text } else { format!("{} to {unit}", view.text) };
+                let again = evaluate(&text, &none).unwrap_or_else(|e| panic!("{start}: {text}: {e}"));
+                let decimal = |a: &engine::Answer| a.views(30).pop().unwrap().text;
+                assert_eq!(decimal(&again), decimal(&answer), "{start}: {text}");
+            }
+        }
     }
 }

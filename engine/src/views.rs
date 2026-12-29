@@ -3,6 +3,7 @@
 use crate::canon::{Canon, canon_direct, factor};
 use crate::expr::{Expr, Q, int};
 use crate::numeric::Decimal;
+use crate::units::Unit;
 use crate::{Error, arctan, denest, forms, hyperbolic, logs, numeric, trig, waves};
 use num_bigint::BigInt;
 use num_integer::Integer;
@@ -28,7 +29,14 @@ impl View {
         if !unit.is_empty() {
             let exact = !["decimal", "mixed number", "repeating decimal"].contains(&self.label);
             // A unit binds to the number before it, so 1/2 m would be 1/(2 m).
-            let number = if exact && splits(&self.number) { format!("({})", self.number) } else { self.number.clone() };
+            // And % binds more tightly than powers and roots.
+            let loose = unit.starts_with('%') && self.number.contains(['^', '√']);
+            let split = exact && splits(&self.number);
+            // In 2π °C it is only the π that has the unit, and a reading can't be doubled.
+            let reading = Unit::named(unit).is_some_and(|u| u.reading().is_some());
+            let simple = self.number.chars().all(|c| c.is_ascii_digit() || "-.…≈ ".contains(c));
+            let product = reading && !simple && (exact || self.number.contains('×'));
+            let number = if split || loose || product { format!("({})", self.number) } else { self.number.clone() };
             let space = if unit.starts_with(['°', '%']) && !unit.starts_with("°C") && !unit.starts_with("°F") { "" } else { " " };
             self.text = format!("{number}{space}{unit}");
             self.unit = unit.into();
