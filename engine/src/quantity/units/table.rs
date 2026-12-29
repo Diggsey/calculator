@@ -52,10 +52,8 @@ pub const PREFIXES: &[Prefix] = &[
     binary(&["Ei"], "exbi", 60),
 ];
 
-/// Gains are held as the logarithm to base e of a ratio of amplitudes, and a power goes as
-/// the square of an amplitude.
-pub(super) static RATIO_TABLE: [Ratio; 3] = [POWER_RATIO, AMPLITUDE_RATIO, FREQUENCY_RATIO];
-
+// Gains are held as the logarithm to base e of a ratio of amplitudes, and a power goes as
+// the square of an amplitude.
 const POWER_RATIO: Ratio =
     Ratio { kind: "power ratio", symbol: "power_ratio", powers: NEPER, logarithm: Logarithm { base: None, times: 2 } };
 const AMPLITUDE_RATIO: Ratio =
@@ -66,6 +64,8 @@ const FREQUENCY_RATIO: Ratio = Ratio {
     powers: OCTAVE,
     logarithm: Logarithm { base: Some(2), times: 1 },
 };
+
+pub(super) static RATIO_TABLE: [Ratio; 3] = [POWER_RATIO, AMPLITUDE_RATIO, FREQUENCY_RATIO];
 
 const fn times_ten(numerator: i64, power_of_ten: i32) -> Size {
     Size { numerator, denominator: 1, power_of_ten, power_of_pi: 0, power_of_ln_ten: 0, power_of_ln_two: 0 }
@@ -142,6 +142,8 @@ const ACIDITY: Scale = Scale {
     logarithm: Some(Logarithm { base: Some(10), times: -1 }),
 };
 const DECADE: Size = Size { power_of_ln_ten: 1, power_of_ln_two: -1, ..times_ten(1, 0) };
+
+pub(crate) const FREQUENCY: &str = "frequency";
 
 /// Every unit with a name of its own.
 #[rustfmt::skip]
@@ -245,7 +247,6 @@ pub const UNITS: &[NamedUnit] = &[
     other("hp", "horsepower", POWER, times_ten(74_569_987_158_227_022, -14)),
 ];
 
-pub(crate) const FREQUENCY: &str = "frequency";
 /// The units for parts of a whole.
 pub(crate) const FRACTIONS: [&str; 2] = ["%", "ppm"];
 
