@@ -12,7 +12,41 @@ use std::collections::{HashSet, VecDeque};
 #[derive(Clone, Debug, PartialEq)]
 pub struct View {
     pub label: &'static str,
+    /// The number with its unit, as it would be written.
     pub text: String,
+    pub number: String,
+    /// Empty for a plain number.
+    pub unit: String,
+}
+
+impl View {
+    pub(crate) fn new(label: &'static str, number: String) -> View {
+        View { label, text: number.clone(), number, unit: String::new() }
+    }
+
+    pub(crate) fn with_unit(mut self, unit: &str) -> View {
+        if !unit.is_empty() {
+            let exact = !["decimal", "mixed number", "repeating decimal"].contains(&self.label);
+            // A unit binds to the number before it, so 1/2 m would be 1/(2 m).
+            let number = if exact && splits(&self.number) { format!("({})", self.number) } else { self.number.clone() };
+            self.text = format!("{number} {unit}");
+            self.unit = unit.into();
+        }
+        self
+    }
+}
+
+/// Whether there is a sum or a division outside any brackets.
+fn splits(text: &str) -> bool {
+    let mut depth = 0;
+    text.char_indices().any(|(i, c)| {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        depth == 0 && (matches!(c, '+' | '/') || (c == '-' && i > 0))
+    })
 }
 
 pub enum Forms {
@@ -197,13 +231,13 @@ pub fn rational(q: &Q) -> Vec<View> {
     let (n, d) = (q.numer().abs(), q.denom().clone());
     if !d.is_one() && n > d {
         let (whole, rest) = n.div_rem(&d);
-        out.push(View { label: "mixed number", text: format!("{sign}{whole} {rest}/{d}") });
+        out.push(View::new("mixed number", format!("{sign}{whole} {rest}/{d}")));
     }
     if let Some(text) = repeating(&n, &d) {
-        out.push(View { label: "repeating decimal", text: format!("{sign}{text}") });
+        out.push(View::new("repeating decimal", format!("{sign}{text}")));
     }
     if let Some(text) = prime_factors(&n, &d) {
-        out.push(View { label: "prime factors", text: format!("{sign}{text}") });
+        out.push(View::new("prime factors", format!("{sign}{text}")));
     }
     out
 }
@@ -317,6 +351,21 @@ fn decimal_text(d: &Decimal) -> String {
     }
 }
 
+/// Exactly digits × 10^−places, if that is long but has few enough significant digits.
+fn scientific(digits: &str, places: u32, significant: usize, negative: bool) -> Option<String> {
+    let exponent = digits.len() as i64 - 1 - places as i64;
+    let digits = digits.trim_end_matches('0');
+    if digits.is_empty() || digits.len() > significant || (-6..MAX_PLAIN).contains(&exponent) {
+        return None;
+    }
+    let (sign, (first, rest)) = (if negative { "-" } else { "" }, digits.split_at(1));
+    let point = if rest.is_empty() { "" } else { "." };
+    Some(format!("{sign}{first}{point}{rest}×10^{exponent}"))
+}
+
+/// The most places looked at to see whether a decimal ends.
+const MAX_ENDING_PLACES: u32 = 1_000;
+
 fn terminating(q: &Q, significant: usize) -> Option<String> {
     let mut d = q.denom().clone();
     let mut places = 0u32;
@@ -327,13 +376,14 @@ fn terminating(q: &Q, significant: usize) -> Option<String> {
         }
         d /= g;
         places += 1;
-        if places > 60 {
+        if places > MAX_ENDING_PLACES {
             return None;
         }
     }
     let scaled = (q * Q::from_integer(BigInt::from(10).pow(places))).to_integer().abs().to_string();
-    if places == 0 || scaled.len() > significant || places as usize > significant + 6 {
-        return None;
+    let short = scientific(&scaled, places, significant, q.is_negative());
+    if short.is_some() || places == 0 || scaled.len() > significant || places as usize > significant + 6 {
+        return short;
     }
     let padded = format!("{scaled:0>width$}", width = places as usize + 1);
     let (whole, part) = padded.split_at(padded.len() - places as usize);

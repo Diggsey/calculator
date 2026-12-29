@@ -11,6 +11,9 @@ Type `help` at the prompt for keys and functions.
 ## How it works
 
 - `engine/src/parse.rs` reads text into an exact expression (`0.1` is 1/10).
+- `engine/src/quantity.rs` adds dimensions and kinds to numbers, and decides which can be
+  combined. Magnitudes are in SI base units, so nothing below it knows about units.
+- `engine/src/units.rs` lists the units and prefixes, and picks which to show.
 - `engine/src/functions.rs` lists every function and constant, for the parser and for
   frontends to build help or buttons from.
 - `engine/src/canon.rs` reduces it to a sum of products of irreducible parts. This decides

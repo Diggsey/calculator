@@ -7,6 +7,7 @@
 
 use crate::canon::canon;
 use crate::expr::{Expr, Func, Q, int, ratio};
+use crate::quantity::Quantity;
 use crate::{Error, numeric};
 use num_bigint::BigInt;
 use num_integer::Integer;
@@ -107,7 +108,34 @@ pub(crate) fn constant(name: &str) -> Option<&'static Constant> {
 }
 
 impl Function {
-    pub(crate) fn apply(&self, arguments: &[Expr]) -> Res<Expr> {
+    /// Applies it to quantities, working out what the result measures.
+    pub(crate) fn apply(&self, arguments: &[Quantity]) -> Res<Quantity> {
+        let values: Vec<Expr> = arguments.iter().map(|x| x.value.clone()).collect();
+        if arguments.iter().all(Quantity::is_plain) {
+            return Ok(self.build(&values)?.into());
+        }
+        let first = arguments[0].clone();
+        match self.name {
+            "sqrt" => first.power(&Expr::Num(ratio(1, 2)).into()),
+            "cbrt" => first.power(&Expr::Num(ratio(1, 3)).into()),
+            "root" if arguments.len() == 2 => first.power(&arguments[1].clone().inverse()),
+            "abs" | "min" | "max" => Quantity::alike(arguments, "compare", self.build(&values)?),
+            "sign" => Ok(self.build(&values)?.into()),
+            "mod" if arguments.len() == 2 => first.remainder(arguments[1].clone()),
+            "round" | "floor" | "ceil" | "trunc" => {
+                let message = format!("{0} would depend on the unit, so write {0}(x / (1 {1})) * 1 {1}", self.name, first.unit);
+                Err(Error::Units(message))
+            }
+            _ => {
+                for x in arguments {
+                    x.plain(&format!("{} needs a plain number", self.name))?;
+                }
+                Ok(self.build(&values)?.into())
+            }
+        }
+    }
+
+    fn build(&self, arguments: &[Expr]) -> Res<Expr> {
         let (least, most) = self.arguments;
         if (least..=most).contains(&arguments.len()) {
             return (self.build)(arguments);

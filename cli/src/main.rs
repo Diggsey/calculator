@@ -1,6 +1,7 @@
 mod session;
 
 use engine::functions::{CONSTANTS, FUNCTIONS};
+use engine::units::UNITS;
 use reedline::{
     EditCommand, Emacs, KeyCode, KeyModifiers, Prompt, PromptEditMode, PromptHistorySearch,
     Reedline, ReedlineEvent, Signal, default_emacs_keybindings,
@@ -20,10 +21,12 @@ With no expression, opens a prompt, or reads one expression per line from a pipe
   -h, --help        show this help";
 
 const KEYS: &str = "\
-Tab / Shift+Tab  next / previous form      Alt+M   more digits      Ctrl+D  quit";
+Tab / Shift+Tab  next / previous form      Alt+M   more digits
+Alt+U / Alt+Shift+U  next / previous unit  Ctrl+D  quit";
 const SYNTAX: &str = "\
 Operators  + - * / ^ ! % mod |x| and implied products such as 2pi
 Angles     are in radians, or write sin(30 deg) or sin(30°)
+Units      5 km, 3 m/s^2, 10 kg m to g cm; SI units with any SI prefix
 Names      x = 3/4 stores a value; ans is the last answer";
 
 /// A heading, then as many names as fit on each line.
@@ -44,7 +47,8 @@ fn help() -> String {
     let functions = FUNCTIONS.iter().map(|f| if f.arguments == (1, 1) { f.name } else { f.usage });
     let functions = listing("Functions", functions);
     let constants = listing("Constants", CONSTANTS.iter().map(|c| c.name));
-    format!("{KEYS}\n{functions}\n{constants}\n{SYNTAX}")
+    let units = listing("Symbols", UNITS.iter().map(|u| u.symbol));
+    format!("{KEYS}\n{functions}\n{constants}\n{SYNTAX}\n{units}")
 }
 
 struct Line(Option<String>);
@@ -75,6 +79,11 @@ fn prompt(digits: usize) -> std::io::Result<()> {
     bind(KeyModifiers::NONE, KeyCode::Tab, "next");
     bind(KeyModifiers::SHIFT, KeyCode::BackTab, "previous");
     bind(KeyModifiers::ALT, KeyCode::Char('m'), "digits");
+    bind(KeyModifiers::ALT, KeyCode::Char('u'), "next unit");
+    // Terminals differ in how they report this one.
+    bind(KeyModifiers::ALT, KeyCode::Char('U'), "previous unit");
+    bind(KeyModifiers::ALT | KeyModifiers::SHIFT, KeyCode::Char('U'), "previous unit");
+    bind(KeyModifiers::ALT | KeyModifiers::SHIFT, KeyCode::Char('u'), "previous unit");
     let mut editor = Reedline::create().with_edit_mode(Box::new(Emacs::new(keys)));
     let mut session = Session::new(digits);
     session.show("Exact calculator. Type help for keys and functions.");
@@ -91,6 +100,8 @@ fn prompt(digits: usize) -> std::io::Result<()> {
             Signal::HostCommand(command) => match command.as_str() {
                 "next" => session.next(),
                 "previous" => session.previous(),
+                "next unit" => session.next_unit(),
+                "previous unit" => session.previous_unit(),
                 _ => session.more_digits(),
             },
             Signal::CtrlC(_) => editor.run_edit_commands(&[EditCommand::Clear]),
@@ -104,6 +115,7 @@ fn print(session: &mut Session, text: &str, all: bool) -> bool {
     match session.enter(text) {
         Ok(views) if all => {
             views.iter().for_each(|v| println!("{:<18} {}", v.label, v.text));
+            session.other_units().iter().for_each(|text| println!("{:<18} {text}", "other unit"));
             true
         }
         Ok(views) => {

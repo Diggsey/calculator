@@ -16,16 +16,21 @@ mod hyperbolic;
 mod logs;
 mod numeric;
 mod parse;
+mod quantity;
 mod real;
 mod roots;
 mod trig;
+pub mod units;
 mod views;
 mod waves;
 
 use expr::Expr;
-use views::Forms;
 use std::fmt;
+use std::sync::OnceLock;
+use units::Unit;
+use views::Forms;
 pub use parse::Vars;
+pub use quantity::Quantity;
 pub use views::View;
 
 pub const DEFAULT_DIGITS: usize = 12;
@@ -35,6 +40,8 @@ pub enum Error {
     Parse(String),
     DivisionByZero,
     Domain(&'static str),
+    /// Quantities that can't be combined, or a unit where there shouldn't be one.
+    Units(String),
     /// A value is too close to zero to prove it is or isn't zero.
     Undetermined,
     TooLarge,
@@ -47,7 +54,7 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Parse(m) => write!(f, "{m}"),
+            Error::Parse(m) | Error::Units(m) => write!(f, "{m}"),
             Error::DivisionByZero => write!(f, "division by zero"),
             Error::Domain(m) => write!(f, "{m}"),
             Error::Undetermined => write!(f, "can't determine whether part of this is exactly zero"),
@@ -61,44 +68,89 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// An evaluated expression.
+/// The exact forms of the number of some unit.
 #[derive(Clone, Debug)]
-pub struct Answer {
+struct Shown {
     value: canon::Canon,
     exact: Vec<(&'static str, Expr)>,
 }
 
+impl Shown {
+    fn new(x: &Expr) -> Result<Shown, Error> {
+        let value = canon::canon(x)?;
+        Ok(match views::exact(x, &value)? {
+            Forms::Listed(exact) => Shown { value, exact },
+            Forms::Number(q) => {
+                Shown { value: canon::Canon::num(q.clone()), exact: vec![("simplest", Expr::Num(q))] }
+            }
+        })
+    }
+}
+
+/// An evaluated expression. How it is written and which unit it is in are separate choices.
+#[derive(Clone, Debug)]
+pub struct Answer {
+    quantity: Quantity,
+    /// Each unit it can be shown in, with its forms once they have been asked for.
+    units: Vec<(Unit, OnceLock<Shown>)>,
+}
+
 impl Answer {
-    /// The simplest exact form.
-    pub fn simplest(&self) -> &Expr {
-        &self.exact[0].1
+    fn forms(&self, unit: usize) -> Result<&Shown, Error> {
+        let (unit, forms) = &self.units[unit];
+        if let Some(forms) = forms.get() {
+            return Ok(forms);
+        }
+        let new = Shown::new(&self.quantity.number(unit))?;
+        Ok(forms.get_or_init(|| new))
     }
 
-    /// Every view in cycle order, ending with the decimal.
+    /// The units this can be shown in, best first. A plain number has one, which is empty.
+    pub fn units(&self) -> impl ExactSizeIterator<Item = &Unit> {
+        self.units.iter().map(|(u, _)| u)
+    }
+
+    /// The simplest exact form, in the best unit.
+    pub fn simplest(&self) -> String {
+        self.views(DEFAULT_DIGITS).swap_remove(0).text
+    }
+
+    /// Every view in the best unit, in cycle order and ending with the decimal.
     pub fn views(&self, digits: usize) -> Vec<View> {
-        let mut out: Vec<View> =
-            self.exact.iter().map(|(label, x)| View { label, text: x.to_string() }).collect();
-        if let Some(q) = self.value.as_num() {
-            let simplest = out[0].text.clone();
-            out.extend(views::rational(&q).into_iter().filter(|v| v.text != simplest));
+        self.views_in(0, digits).expect("the best unit was tried first")
+    }
+
+    /// As `views`, for any of `units` by its position.
+    pub fn views_in(&self, unit: usize, digits: usize) -> Result<Vec<View>, Error> {
+        let forms = self.forms(unit)?;
+        let mut out: Vec<View> = forms.exact.iter().map(|(label, x)| View::new(label, x.to_string())).collect();
+        if let Some(q) = forms.value.as_num() {
+            let simplest = out[0].number.clone();
+            out.extend(views::rational(&q).into_iter().filter(|v| v.number != simplest));
         }
-        let decimal = views::decimal(&self.value, digits);
-        if !out.iter().any(|v| v.text == decimal) {
-            out.push(View { label: "decimal", text: decimal });
+        let decimal = views::decimal(&forms.value, digits);
+        if !out.iter().any(|v| v.number == decimal) {
+            out.push(View::new("decimal", decimal));
         }
-        out
+        let name = self.units[unit].0.to_string();
+        Ok(out.into_iter().map(|v| v.with_unit(&name)).collect())
+    }
+
+    /// The value as shown in one of `units`, for use in later calculations.
+    pub fn quantity(&self, unit: usize) -> Result<Quantity, Error> {
+        let simplest = self.forms(unit)?.exact[0].1.clone();
+        let out = Quantity::new(simplest, self.units[unit].0.clone());
+        // Unless the unit has been changed, it is still of the kind it was.
+        Ok(if unit == 0 { self.quantity.clone().holding(out) } else { out })
     }
 }
 
 pub fn evaluate(text: &str, vars: &Vars) -> Result<Answer, Error> {
-    let x = parse::parse(text, vars)?;
-    let value = canon::canon(&x)?;
-    match views::exact(&x, &value)? {
-        Forms::Listed(exact) => Ok(Answer { value, exact }),
-        Forms::Number(q) => {
-            Ok(Answer { value: canon::Canon::num(q.clone()), exact: vec![("simplest", Expr::Num(q))] })
-        }
-    }
+    let quantity = parse::parse(text, vars)?;
+    let units = quantity.unit.alternatives().into_iter().map(|u| (u, OnceLock::new())).collect();
+    let answer = Answer { quantity, units };
+    answer.forms(0)?;
+    Ok(answer)
 }
 
 /// Splits `name = expression`. Returns `None` for a plain expression.
@@ -109,8 +161,8 @@ pub fn assignment(text: &str) -> Option<Result<(&str, &str), Error>> {
         && name.chars().all(|c| c.is_alphanumeric() || c == '_');
     Some(if !valid {
         Err(Error::Parse("only a name can go before '='".into()))
-    } else if parse::is_reserved(name) {
-        Err(Error::Parse(format!("'{name}' is already taken")))
+    } else if let Some(reason) = parse::reserved(name) {
+        Err(Error::Parse(reason))
     } else {
         Ok((name, rest))
     })

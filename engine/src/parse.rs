@@ -1,11 +1,13 @@
-//! Reads text such as `2√2 + sin(30 deg)` into an exact expression.
+//! Reads text such as `2√2 + sin(30 deg)` or `5 km / 2 s` into an exact quantity.
 
 use crate::expr::{Expr, Q, int, ratio};
+use crate::quantity::Quantity;
+use crate::units::{self, Unit};
 use crate::{Error, functions};
 use num_bigint::BigInt;
 use std::collections::BTreeMap;
 
-pub type Vars = BTreeMap<String, Expr>;
+pub type Vars = BTreeMap<String, Quantity>;
 
 const MAX_DEPTH: usize = 200;
 
@@ -18,9 +20,14 @@ enum Token {
     Raised(i64),
 }
 
-/// Names that can't be assigned to.
-pub fn is_reserved(name: &str) -> bool {
-    functions::function(name).is_some() || functions::constant(name).is_some() || name == "ans"
+/// Why a name can't be assigned to, if it can't.
+pub fn reserved(name: &str) -> Option<String> {
+    if let Some(unit) = units::describe(name) {
+        return Some(format!("'{name}' is a unit, the {unit}"));
+    }
+    let words = ["ans", "to"];
+    let taken = functions::function(name).is_some() || functions::constant(name).is_some() || words.contains(&name);
+    taken.then(|| format!("'{name}' is already taken"))
 }
 
 fn error<T>(message: impl Into<String>) -> Result<T, Error> {
@@ -95,7 +102,9 @@ fn tokens(text: &str) -> Result<Vec<Token>, Error> {
             i += 1;
         } else if c.is_alphabetic() || c == '_' {
             let from = i;
-            while chars.get(i).is_some_and(|c| (c.is_alphanumeric() || *c == '_') && *c != 'π') {
+            // Raised digits count as numeric, but x² is a power of x.
+            let part = |c: char| (c.is_alphanumeric() || c == '_') && c != 'π' && raised_digit(c).is_none();
+            while chars.get(i).is_some_and(|c| part(*c)) {
                 i += 1;
             }
             out.push(Token::Name(chars[from..i].iter().collect()));
@@ -119,15 +128,17 @@ struct Parser<'a> {
     depth: usize,
     /// Whether the next `|` closes a pair rather than opening one.
     in_bars: bool,
+    /// Units don't belong to exponents: `2^3 m` is 8 m.
+    in_exponent: bool,
     vars: &'a Vars,
 }
 
-pub fn parse(text: &str, vars: &Vars) -> Result<Expr, Error> {
-    let mut p = Parser { tokens: tokens(text)?, at: 0, depth: 0, in_bars: false, vars };
+pub fn parse(text: &str, vars: &Vars) -> Result<Quantity, Error> {
+    let mut p = Parser { tokens: tokens(text)?, at: 0, depth: 0, in_bars: false, in_exponent: false, vars };
     if p.tokens.is_empty() {
         return error("nothing to calculate");
     }
-    let x = p.sum()?;
+    let x = p.whole()?;
     match p.tokens.get(p.at) {
         None => Ok(x),
         Some(Token::Op(')')) => error("unmatched ')'"),
@@ -147,11 +158,101 @@ impl Parser<'_> {
         if self.eat(c) { Ok(()) } else { error(format!("expected '{c}'")) }
     }
 
-    fn sum(&mut self) -> Result<Expr, Error> {
-        self.depth += 1;
-        if self.depth > MAX_DEPTH {
-            return error("too deeply nested");
+    /// A sum, with any conversions after it: `2 km + 5 m to cm`.
+    fn whole(&mut self) -> Result<Quantity, Error> {
+        let mut x = self.sum()?;
+        while self.tokens.get(self.at) == Some(&Token::Name("to".into())) {
+            self.at += 1;
+            // Units such as /s can also be written 1/s.
+            if self.tokens.get(self.at) == Some(&Token::Num(int(1))) {
+                self.at += 1;
+            }
+            let unit = if self.eat('/') { self.unit()?.map(|u| u.power(&int(-1))) } else { self.unit()? };
+            match unit {
+                Some(unit) => x = x.to(unit)?,
+                None => return error("'to' needs a unit after it, as in 5 km to m"),
+            }
         }
+        Ok(x)
+    }
+
+    /// Something in brackets, or an argument, where the state outside doesn't apply.
+    fn inside(&mut self, bars: bool) -> Result<Quantity, Error> {
+        let bars = std::mem::replace(&mut self.in_bars, bars);
+        let exponent = std::mem::take(&mut self.in_exponent);
+        let x = self.whole()?;
+        self.in_bars = bars;
+        self.in_exponent = exponent;
+        Ok(x)
+    }
+
+    /// Units multiplied or divided together, if there are any here. Anything that follows
+    /// but isn't a unit is left alone.
+    fn unit(&mut self) -> Result<Option<Unit>, Error> {
+        let Some(mut out) = self.unit_factor()? else { return Ok(None) };
+        loop {
+            let from = self.at;
+            let divide = self.eat('/');
+            if !divide {
+                self.eat('*');
+            }
+            match self.unit_factor()? {
+                Some(u) => out = out.with(if divide { u.power(&int(-1)) } else { u }),
+                None => {
+                    self.at = from;
+                    return Ok(Some(out));
+                }
+            }
+        }
+    }
+
+    fn unit_factor(&mut self) -> Result<Option<Unit>, Error> {
+        let from = self.at;
+        let unit = match self.tokens.get(self.at) {
+            Some(Token::Name(name)) => Unit::named(name),
+            Some(Token::Op('(')) => {
+                self.at += 1;
+                self.deeper()?;
+                let unit = self.unit()?;
+                self.depth -= 1;
+                unit.filter(|_| self.tokens.get(self.at) == Some(&Token::Op(')')))
+            }
+            _ => None,
+        };
+        let Some(unit) = unit else {
+            self.at = from;
+            return Ok(None);
+        };
+        self.at += 1;
+        if let Some(Token::Raised(n)) = self.tokens.get(self.at) {
+            self.at += 1;
+            return Ok(Some(unit.power(&int(*n))));
+        }
+        if !self.eat('^') {
+            return Ok(Some(unit));
+        }
+        let k = self.exponent()?;
+        let k = crate::canon::canon(k.plain("a power has to be a plain number")?)?;
+        match k.as_num() {
+            Some(k) => Ok(Some(unit.power(&k))),
+            None => Err(Error::Units("a unit can only be raised to a fraction or whole number".into())),
+        }
+    }
+
+    fn deeper(&mut self) -> Result<(), Error> {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH { error("too deeply nested") } else { Ok(()) }
+    }
+
+    fn exponent(&mut self) -> Result<Quantity, Error> {
+        let outer = std::mem::replace(&mut self.in_exponent, true);
+        let x = self.unary()?;
+        self.in_exponent = outer;
+        Ok(x)
+    }
+
+    fn sum(&mut self) -> Result<Quantity, Error> {
+        self.deeper()?;
         let mut terms = vec![self.product()?];
         loop {
             if self.eat('+') {
@@ -163,24 +264,25 @@ impl Parser<'_> {
             }
         }
         self.depth -= 1;
-        Ok(if terms.len() == 1 { terms.remove(0) } else { Expr::Add(terms) })
+        Quantity::sum(terms)
     }
 
-    fn product(&mut self) -> Result<Expr, Error> {
+    fn product(&mut self) -> Result<Quantity, Error> {
         let mut factors = vec![self.unary()?];
         loop {
             if self.eat('*') {
                 factors.push(self.unary()?);
             } else if self.eat('/') {
-                factors.push(self.unary()?.powq(int(-1)));
+                factors.push(self.unary()?.inverse());
             } else if self.tokens.get(self.at) == Some(&Token::Name("mod".into())) {
                 self.at += 1;
-                let left = Expr::Mul(std::mem::take(&mut factors));
-                factors.push(functions::remainder(&left, &self.unary()?)?);
+                let left = Quantity::product(std::mem::take(&mut factors));
+                factors.push(left.remainder(self.unary()?)?);
             } else if matches!(
                 self.tokens.get(self.at),
-                Some(Token::Name(_) | Token::Num(_) | Token::Op('(' | '√'))
-            ) || (!self.in_bars && self.tokens.get(self.at) == Some(&Token::Op('|')))
+                Some(Token::Name(name)) if name != "to"
+            ) || matches!(self.tokens.get(self.at), Some(Token::Num(_) | Token::Op('(' | '√')))
+                || (!self.in_bars && self.tokens.get(self.at) == Some(&Token::Op('|')))
             {
                 // `2 3` is more likely a typo than a product.
                 if matches!(self.tokens[self.at], Token::Num(_)) {
@@ -191,10 +293,10 @@ impl Parser<'_> {
                 break;
             }
         }
-        Ok(if factors.len() == 1 { factors.remove(0) } else { Expr::Mul(factors) })
+        Ok(Quantity::product(factors))
     }
 
-    fn unary(&mut self) -> Result<Expr, Error> {
+    fn unary(&mut self) -> Result<Quantity, Error> {
         let mut negative = false;
         loop {
             if self.eat('-') {
@@ -207,36 +309,39 @@ impl Parser<'_> {
         Ok(if negative { x.negated() } else { x })
     }
 
-    fn power(&mut self) -> Result<Expr, Error> {
-        self.depth += 1;
-        if self.depth > MAX_DEPTH {
-            return error("too deeply nested");
-        }
+    fn power(&mut self) -> Result<Quantity, Error> {
+        self.deeper()?;
         let base = self.postfix()?;
-        let x = if self.eat('^') { base.pow(self.unary()?) } else { base };
+        let mut x = if self.eat('^') { base.power(&self.exponent()?)? } else { base };
+        // A unit binds to the number before it: 10 m / 2 s is 5 m/s.
+        if !self.in_exponent
+            && let Some(unit) = self.unit()?
+        {
+            x = Quantity::product(vec![x, Quantity::new(Expr::int(1), unit)]);
+        }
         self.depth -= 1;
         Ok(x)
     }
 
     /// A value with any `!`, `%`, `°` or raised power after it.
-    fn postfix(&mut self) -> Result<Expr, Error> {
+    fn postfix(&mut self) -> Result<Quantity, Error> {
         let mut x = self.atom()?;
         loop {
             if self.eat('!') {
                 if self.eat('!') {
                     return error("n!! has two meanings: write (n!)! for the factorial of a factorial");
                 }
-                x = functions::factorial(&x)?;
+                x = functions::factorial(x.plain("factorials need a whole number")?)?.into();
             } else if self.eat('%') {
                 // Someone writing 7 % (3) may well want a remainder.
                 if matches!(self.tokens.get(self.at), Some(Token::Name(_) | Token::Num(_) | Token::Op('(' | '√'))) {
                     return error("% means percent, as in 20% * 50; for a remainder, write 7 mod 3");
                 }
-                x = Expr::Mul(vec![Expr::Num(ratio(1, 100)), x]);
+                x = Quantity::product(vec![Expr::Num(ratio(1, 100)).into(), x]);
             } else if self.eat('°') {
-                x = Expr::Mul(vec![x, functions::degree()]);
+                x = Quantity::product(vec![x, functions::degree().into()]);
             } else if let Some(Token::Raised(n)) = self.tokens.get(self.at) {
-                x = x.powq(int(*n));
+                x = x.power(&Expr::int(*n).into())?;
                 self.at += 1;
             } else {
                 return Ok(x);
@@ -244,35 +349,28 @@ impl Parser<'_> {
         }
     }
 
-    fn atom(&mut self) -> Result<Expr, Error> {
+    fn atom(&mut self) -> Result<Quantity, Error> {
         let Some(token) = self.tokens.get(self.at).cloned() else {
             return error("the expression ends too early");
         };
         self.at += 1;
         match token {
-            Token::Num(q) => Ok(Expr::Num(q)),
+            Token::Num(q) => Ok(Expr::Num(q).into()),
             Token::Op('(') => {
-                let bars = std::mem::take(&mut self.in_bars);
-                let x = self.sum()?;
+                let x = self.inside(false)?;
                 self.expect(')')?;
-                self.in_bars = bars;
                 Ok(x)
             }
             Token::Op('|') => {
-                let bars = std::mem::replace(&mut self.in_bars, true);
-                let x = self.sum()?;
+                let x = self.inside(true)?;
                 self.expect('|')?;
-                self.in_bars = bars;
-                Ok(x.powq(int(2)).powq(ratio(1, 2)))
+                functions::function("abs").expect("abs is in the table").apply(&[x])
             }
             Token::Op('√') => {
-                self.depth += 1;
-                if self.depth > MAX_DEPTH {
-                    return error("too deeply nested");
-                }
-                let x = self.postfix()?.powq(ratio(1, 2));
+                self.deeper()?;
+                let x = self.postfix()?;
                 self.depth -= 1;
-                Ok(x)
+                x.power(&Expr::Num(ratio(1, 2)).into())
             }
             Token::Op(c) => error(format!("unexpected '{c}'")),
             Token::Raised(_) => error("a raised power needs something before it"),
@@ -280,22 +378,26 @@ impl Parser<'_> {
         }
     }
 
-    fn name(&mut self, name: &str) -> Result<Expr, Error> {
+    fn name(&mut self, name: &str) -> Result<Quantity, Error> {
         if let Some(f) = functions::function(name) {
             if !self.eat('(') {
                 return error(format!("{name} needs brackets, as in {}", f.usage));
             }
-            let bars = std::mem::take(&mut self.in_bars);
-            let mut arguments = vec![self.sum()?];
+            let mut arguments = vec![self.inside(false)?];
             while self.eat(',') {
-                arguments.push(self.sum()?);
+                arguments.push(self.inside(false)?);
             }
             self.expect(')')?;
-            self.in_bars = bars;
             return f.apply(&arguments);
         }
         if let Some(c) = functions::constant(name) {
-            return Ok((c.value)());
+            return Ok((c.value)().into());
+        }
+        if Unit::named(name).is_some() {
+            // One of whatever unit starts here.
+            self.at -= 1;
+            let unit = self.unit()?.expect("there is a unit here");
+            return Ok(Quantity::new(Expr::int(1), unit));
         }
         match self.vars.get(name) {
             Some(x) => Ok(x.clone()),

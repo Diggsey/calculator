@@ -16,7 +16,7 @@ impl Rng {
 /// Checks that a difference that is zero alone is also seen to be zero as a divisor.
 /// Returns whether it was zero.
 fn check_divisor(difference: &str) -> bool {
-    let zero = evaluate(difference, &Vars::new()).is_ok_and(|a| a.simplest().to_string() == "0");
+    let zero = evaluate(difference, &Vars::new()).is_ok_and(|a| a.simplest() == "0");
     if zero {
         let inverse = evaluate(&format!("1/({difference})"), &Vars::new());
         assert_eq!(inverse.err(), Some(Error::DivisionByZero), "1/({difference})");
