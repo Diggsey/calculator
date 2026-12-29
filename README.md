@@ -11,7 +11,8 @@ Numbers can have units, as in `60 mph * 30 min to km`, `20 °C to °F` or `30 dB
 
 Type `help` at the prompt for keys and functions. The window has the same keys, and lists
 the functions and units under Reference. Its Simple and Advanced modes differ only in what
-is on show: anything can be typed in either. It keeps its history and stored values when closed.
+is on show: anything can be typed in either. Right-click a key, or hold Shift, for what is
+written above it. It keeps its history and stored values when closed.
 
 ## How it works
 

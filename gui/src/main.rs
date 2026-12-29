@@ -31,11 +31,33 @@ fn icon() -> IconData {
     IconData { rgba, width: SIZE as u32, height: SIZE as u32 }
 }
 
+/// Makes the title bar part of the case. Before Windows 11 it is just dark.
+#[cfg(windows)]
+fn paint_title_bar(cc: &eframe::CreationContext) {
+    use winit::platform::windows::{Color, WindowExtWindows};
+    let color = |c: eframe::egui::Color32| Color::from_rgb(c.r(), c.g(), c.b());
+    if let Some(window) = cc.winit_window() {
+        // The buttons are drawn to suit this, so it has to be set before the window is seen.
+        window.set_theme(Some(winit::window::Theme::Dark));
+        window.set_title_background_color(Some(color(theme::CASE)));
+        window.set_title_text_color(color(theme::GOLD));
+        window.set_border_color(Some(color(theme::EDGE)));
+    }
+}
+
+/// Elsewhere the system decides.
+#[cfg(not(windows))]
+fn paint_title_bar(_: &eframe::CreationContext) {}
+
 /// Any arguments are expressions to start with.
 fn main() -> eframe::Result {
     let viewport =
-        ViewportBuilder::default().with_inner_size([480.0, 880.0]).with_min_inner_size([360.0, 620.0]).with_icon(icon());
+        ViewportBuilder::default().with_inner_size([480.0, 920.0]).with_min_inner_size([app::MIN_WIDTH, 620.0]).with_icon(icon());
     let options = eframe::NativeOptions { viewport, ..Default::default() };
     let start: Vec<String> = std::env::args().skip(1).collect();
-    eframe::run_native("Calculator", options, Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx, App::load(cc.storage), start)))))
+    let create = |cc: &eframe::CreationContext| {
+        paint_title_bar(cc);
+        App::new(&cc.egui_ctx, App::load(cc.storage), start)
+    };
+    eframe::run_native("Calculator", options, Box::new(|cc| Ok(Box::new(create(cc)))))
 }

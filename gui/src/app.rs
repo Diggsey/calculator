@@ -10,6 +10,7 @@ use eframe::egui::{
     Align, Button, CentralPanel, CollapsingHeader, ComboBox, Context, EventFilter, FontDefinitions, FontFamily, FontId,
     Frame, Id, Key, Label,
     Layout, Modifiers, Panel, RichText, ScrollArea, Stroke, TextEdit, TextStyle, ThemePreference, Ui, Vec2,
+    ViewportCommand,
 };
 use engine::functions::{CONSTANTS, FUNCTIONS};
 use engine::units::UNITS;
@@ -123,11 +124,60 @@ pub struct Saved {
     /// Whether the display is light on dark.
     night: bool,
     reference: bool,
+    /// Whether the window was made wider for the reference panel, and how wide that is.
+    widened: bool,
+    reference_width: f32,
 }
+
+pub const MIN_WIDTH: f32 = 360.0;
+const REFERENCE_WIDTH: f32 = 236.0;
+/// How many frames to wait for the window to change size, as it might not be allowed to.
+const PATIENCE: u32 = 30;
 
 const SAVED: &str = "calculator";
 /// The most calculations kept, as all of them are drawn each time.
 const MAX_ENTRIES: usize = 500;
+
+/// Where the reference panel is. The window changes size to make room for it, rather than
+/// everything else.
+struct SidePanel {
+    shown: bool,
+    width: f32,
+    widened: bool,
+    /// Whether it is about to be shown, how wide the window will be, and how long that has
+    /// left to happen.
+    changing: Option<(bool, f32, u32)>,
+}
+
+impl SidePanel {
+    /// Shows or hides it once the window is the right size, so that nothing jumps about.
+    fn update(&mut self, ctx: &Context, wanted: bool) {
+        let window = ctx.content_rect().size();
+        if let Some((show, target, patience)) = self.changing {
+            let done = if show { window.x >= target - 1.0 } else { window.x <= target + 1.0 };
+            if done || patience == 0 {
+                self.shown = show;
+                self.widened = show && done;
+                self.changing = None;
+            } else {
+                self.changing = Some((show, target, patience - 1));
+                ctx.request_repaint();
+            }
+        } else if wanted != self.shown {
+            let fixed = ctx.input(|i| i.viewport().maximized == Some(true) || i.viewport().fullscreen == Some(true));
+            if fixed || !(wanted || self.widened) {
+                self.shown = wanted;
+                self.widened = false;
+                return;
+            }
+            let change = if wanted { self.width } else { -self.width };
+            let target = (window.x + change).max(MIN_WIDTH);
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(target, window.y)));
+            self.changing = Some((wanted, target, PATIENCE));
+            ctx.request_repaint();
+        }
+    }
+}
 
 pub struct App {
     worker: Worker,
@@ -149,9 +199,9 @@ pub struct App {
     mode: Mode,
     keypad: bool,
     night: bool,
-    /// Whether the next key does what is written above it.
-    shift: bool,
+    /// Whether the reference panel is wanted. It is only for the advanced mode.
     reference: bool,
+    panel: SidePanel,
     search: String,
     /// What was copied, and when.
     copied: Option<(String, f64)>,
@@ -203,8 +253,13 @@ impl App {
             mode: saved.mode,
             keypad: !saved.hide_keypad,
             night: saved.night,
-            shift: false,
             reference: saved.reference,
+            panel: SidePanel {
+                shown: saved.reference && saved.mode == Mode::Advanced,
+                width: if saved.reference_width > 0.0 { saved.reference_width } else { REFERENCE_WIDTH },
+                widened: saved.widened,
+                changing: None,
+            },
             search: String::new(),
             copied: None,
             heights: Vec2::ZERO,
@@ -226,6 +281,8 @@ impl App {
             hide_keypad: !self.keypad,
             night: self.night,
             reference: self.reference,
+            widened: self.panel.widened,
+            reference_width: self.panel.width,
         }
     }
 
@@ -338,26 +395,12 @@ impl App {
         self.insert(ctx, "");
     }
 
-    fn move_cursor(&mut self, ctx: &Context, right: bool) {
-        let mut state = TextEditState::load(ctx, input_id()).unwrap_or_default();
-        let length = self.input.chars().count();
-        let at = state.cursor.char_range().map_or(length, |r| r.primary.index.0.min(length));
-        let at = if right { (at + 1).min(length) } else { at.saturating_sub(1) };
-        state.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(at))));
-        state.store(ctx, input_id());
-    }
-
     fn press(&mut self, ctx: &Context, press: Press) {
-        self.shift = press == Press::Shift && !self.shift;
         match press {
             Press::Type(text) => self.insert(ctx, text),
             Press::Delete => self.delete(ctx),
             Press::Clear => self.replace(ctx, String::new()),
-            Press::Up => self.recall(ctx, true),
-            Press::Down => self.recall(ctx, false),
             Press::MoreDigits => self.send(Request::MoreDigits),
-            Press::Left => self.move_cursor(ctx, false),
-            Press::Right => self.move_cursor(ctx, true),
             Press::Enter => {
                 let text = std::mem::take(&mut self.input);
                 self.enter(text);
@@ -374,7 +417,6 @@ impl App {
                 }
             }
             Press::NextUnit => self.send(Request::NextUnit),
-            Press::Shift => {}
         }
         ctx.memory_mut(|m| m.request_focus(input_id()));
     }
@@ -438,8 +480,10 @@ impl App {
         self.shortcuts(&ctx);
         self.receive();
         Panel::top("bar").show(ui, |ui| self.bar(ui));
-        if self.reference && self.mode == Mode::Advanced {
-            Panel::right("reference").default_size(220.0).show(ui, |ui| self.reference(ui));
+        self.panel.update(&ctx, self.reference && self.mode == Mode::Advanced);
+        if self.panel.shown {
+            let panel = Panel::right("reference").default_size(REFERENCE_WIDTH).show(ui, |ui| self.reference(ui));
+            self.panel.width = panel.response.rect.width();
         }
         let mut heights = Vec2::ZERO;
         if self.keypad {
@@ -472,9 +516,7 @@ impl App {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             for (mode, name) in [(Mode::Simple, "Simple"), (Mode::Advanced, "Advanced")] {
-                if ui.selectable_value(&mut self.mode, mode, name).clicked() {
-                    self.shift = false;
-                }
+                ui.selectable_value(&mut self.mode, mode, name);
             }
             ui.separator();
             if self.mode == Mode::Advanced {
@@ -514,7 +556,7 @@ impl App {
         if self.entries.is_empty() {
             let examples = match self.mode {
                 Mode::Simple => "Type a calculation, such as\n12.50 * 4 + 3",
-                Mode::Advanced => "Type a calculation, such as\nsqrt(8) + 1/2\n60 mph * 30 min to km\n20 °C to °F",
+                Mode::Advanced => "Type a calculation, such as\nsqrt(8) + 1/2\n60 mph * 30 min to km\n20 °C to °F\n\nRight-click a key, or hold Shift,\nto do what is written above it",
             };
             ui.centered_and_justified(|ui| ui.weak(examples));
             return;
@@ -619,7 +661,7 @@ impl App {
             ui.add(Label::new(RichText::new(problem).color(ui.visuals().error_fg_color)).wrap());
         }
         // Some of the history has to fit as well. In a small window there are still the keys.
-        let room = ui.ctx().content_rect().height() - keys - 320.0;
+        let room = ui.ctx().content_rect().height() - keys - 300.0;
         if self.mode == Mode::Advanced && !self.session.views().is_empty() && room > 40.0 {
             ui.separator();
             self.choices(ui, room.min(190.0));
@@ -651,7 +693,7 @@ impl App {
 
     fn keys(&mut self, ui: &mut Ui) {
         let window = ui.ctx().content_rect().height();
-        if let Some(press) = keypad::show(ui, self.mode, self.shift, window) {
+        if let Some(press) = keypad::show(ui, self.mode, window) {
             self.press(&ui.ctx().clone(), press);
         }
         ui.add_space(6.0);
@@ -702,9 +744,25 @@ impl App {
     }
 }
 
+/// Moves the window left if its right side has gone off the screen.
+fn keep_on_screen(frame: &eframe::Frame) {
+    let Some(window) = frame.winit_window() else { return };
+    let (Some(monitor), Ok(mut at)) = (window.current_monitor(), window.outer_position()) else { return };
+    let left = monitor.position().x;
+    let most = left + monitor.size().width as i32 - window.outer_size().width as i32;
+    if at.x > most.max(left) {
+        at.x = most.max(left);
+        window.set_outer_position(at);
+    }
+}
+
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        let shown = self.panel.shown;
         self.draw(ui);
+        if self.panel.shown && !shown {
+            keep_on_screen(frame);
+        }
     }
 
     /// Called every so often as well as on closing.
@@ -723,6 +781,8 @@ mod tests {
     struct Screen {
         ctx: Context,
         app: App,
+        size: Vec2,
+        maximized: bool,
     }
 
     impl Screen {
@@ -733,17 +793,23 @@ mod tests {
         fn reopened(saved: Saved, start: &[&str]) -> Screen {
             let ctx = Context::default();
             let app = App::new(&ctx, saved, start.iter().map(|s| s.to_string()).collect());
-            let mut screen = Screen { ctx, app };
+            let mut screen = Screen { ctx, app, size: Vec2::new(520.0, 720.0), maximized: false };
             screen.settle();
             screen
         }
 
         fn frame(&mut self, events: Vec<Event>) {
-            let screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), Vec2::new(520.0, 720.0)));
-            let input = RawInput { screen_rect, events, ..Default::default() };
+            let screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), self.size));
+            let mut input = RawInput { screen_rect, events, ..Default::default() };
+            input.viewports.entry(input.viewport_id).or_default().maximized = Some(self.maximized);
             let mut output = self.ctx.run_ui(input, |ui| self.app.draw(ui));
             // There is nothing to upload them to.
             output.textures_delta.clear();
+            for command in output.viewport_output.values().flat_map(|v| &v.commands) {
+                if let ViewportCommand::InnerSize(size) = command {
+                    self.size = *size;
+                }
+            }
         }
 
         /// Draws until everything asked for has been worked out.
@@ -995,12 +1061,17 @@ mod tests {
 
     /// Clicks a key by what is written on it.
     fn click(s: &mut Screen, label: &str) {
+        click_with(s, label, PointerButton::Primary, Modifiers::NONE);
+    }
+
+    fn click_with(s: &mut Screen, label: &str, button: PointerButton, modifiers: Modifiers) {
         // Positions are as of the frame before, and an answer may have moved the keys since.
         s.frame(vec![]);
         let pos = s.ctx.read_response(keypad::key_id(label)).unwrap_or_else(|| panic!("no key {label}")).rect.center();
-        let button = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
-        s.frame(vec![Event::PointerMoved(pos), button(true)]);
-        s.frame(vec![button(false)]);
+        let event = |pressed| Event::PointerButton { pos, button, pressed, modifiers };
+        s.frame(vec![Event::ModifiersChanged(modifiers), Event::PointerMoved(pos), event(true)]);
+        s.frame(vec![event(false)]);
+        s.frame(vec![Event::ModifiersChanged(Modifiers::NONE)]);
         s.settle();
     }
 
@@ -1022,15 +1093,57 @@ mod tests {
             assert_eq!((s.last(), s.app.input.as_str()), ("7", ""));
         }
         let mut s = Screen::new(&[]);
-        // Shift lasts for one key.
-        ["Shift", "sin", "1", "▶", "+", "sin", "0", "="].iter().for_each(|key| click(&mut s, key));
+        let right = |s: &mut Screen, key| click_with(s, key, PointerButton::Secondary, Modifiers::NONE);
+        let shift = |s: &mut Screen, key| click_with(s, key, PointerButton::Primary, Modifiers::SHIFT);
+        right(&mut s, "sin");
+        click(&mut s, "1");
+        s.press(Modifiers::NONE, Key::ArrowRight);
+        ["+", "sin", "0", "="].iter().for_each(|key| click(&mut s, key));
         assert_eq!((s.app.entries[0].input.as_str(), s.last()), ("asin(1) + sin(0)", "(π/2) rad"));
-        ["Shift", "x", "2", "×", "x", "="].iter().for_each(|key| click(&mut s, key));
+        shift(&mut s, "x");
+        ["2", "×", "x", "="].iter().for_each(|key| click(&mut s, key));
         assert_eq!((s.app.entries[1].input.as_str(), s.last()), ("x = ans", "π rad"));
-        ["▲", "▲", "▼", "◀", "Del"].iter().for_each(|key| click(&mut s, key));
-        assert_eq!(s.app.input, "2 *x");
-        ["AC", "Shift", "Shift", "sin"].iter().for_each(|key| click(&mut s, key));
-        assert_eq!(s.app.input, "sin()");
+        shift(&mut s, "cos");
+        assert_eq!(s.app.input, "acos()");
+        // Those with nothing above them do what they always do, or nothing.
+        shift(&mut s, "7");
+        right(&mut s, "8");
+        assert_eq!(s.app.input, "acos(7)");
+    }
+
+    #[test]
+    fn the_window_makes_room_for_the_reference_panel() {
+        let mut s = Screen::new(&["1/3"]);
+        let wait = |s: &mut Screen| (0..5).for_each(|_| s.frame(vec![]));
+        let keys = |s: &Screen| ["sin", "="].map(|k| s.ctx.read_response(keypad::key_id(k)).unwrap().rect);
+        wait(&mut s);
+        let before = keys(&s);
+        s.app.reference = true;
+        // Nothing else moves at any point.
+        for _ in 0..5 {
+            s.frame(vec![]);
+            assert_eq!(keys(&s), before);
+        }
+        assert!(s.app.panel.shown && s.size.x > 700.0, "{:?}", s.size);
+        // It goes away in the simple mode, and comes back.
+        s.app.mode = Mode::Simple;
+        wait(&mut s);
+        assert_eq!((s.app.panel.shown, s.size.x), (false, 520.0));
+        s.app.mode = Mode::Advanced;
+        wait(&mut s);
+        assert_eq!((s.app.panel.shown, keys(&s)), (true, before));
+        s.app.reference = false;
+        wait(&mut s);
+        assert_eq!((s.app.panel.shown, s.size.x, keys(&s)), (false, 520.0, before));
+        // A window that fills the screen stays as it is, even if it doesn't when it is closed.
+        s.maximized = true;
+        s.app.reference = true;
+        wait(&mut s);
+        assert_eq!((s.app.panel.shown, s.size.x), (true, 520.0));
+        s.maximized = false;
+        s.app.reference = false;
+        wait(&mut s);
+        assert_eq!((s.app.panel.shown, s.size.x), (false, 520.0));
     }
 
     #[test]

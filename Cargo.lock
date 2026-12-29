@@ -585,6 +585,7 @@ dependencies = [
  "eframe",
  "engine",
  "serde",
+ "winit",
 ]
 
 [[package]]

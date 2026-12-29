@@ -2,7 +2,6 @@
 //! typed, and means the same, in all of them.
 
 use crate::{theme, typeset};
-use eframe::egui::epaint::EllipseShape;
 use eframe::egui::{Color32, CursorIcon, Id, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2};
 use engine::Math;
 use engine::functions::{CONSTANTS, FUNCTIONS};
@@ -24,11 +23,6 @@ pub enum Press {
     Type(&'static str),
     Delete,
     Clear,
-    Left,
-    Right,
-    /// Goes through earlier calculations.
-    Up,
-    Down,
     Enter,
     /// Stores the input, or the last answer, as x.
     Store,
@@ -36,8 +30,6 @@ pub enum Press {
     Decimal,
     NextUnit,
     MoreDigits,
-    /// Makes the next key do what is written above it.
-    Shift,
 }
 
 #[derive(Clone, Copy)]
@@ -45,15 +37,13 @@ enum Kind {
     Function,
     Number,
     Command,
-    /// With its name above it, as there is nothing on it.
-    Pill,
 }
 
 type Face = (&'static str, Press);
 
 struct Key {
     face: Face,
-    /// What it does after Shift.
+    /// What it does when right-clicked, or clicked with Shift.
     second: Option<Face>,
     kind: Kind,
 }
@@ -77,10 +67,6 @@ const fn c(label: &'static str, press: Press) -> Key {
 }
 
 const ENTER: Key = Key { face: ("=", Press::Enter), second: None, kind: Kind::Number };
-const fn pill(label: &'static str, press: Press) -> Key {
-    Key { face: (label, press), second: None, kind: Kind::Pill }
-}
-
 const DECIMAL: &str = "decimal";
 
 impl Key {
@@ -97,20 +83,15 @@ const SIMPLE: &[&[Key]] = &[
     &[f(DECIMAL, Press::Decimal), n("0"), n("."), ENTER],
 ];
 
-/// The first two rows have the arrows in the middle.
 #[rustfmt::skip]
 const SCIENTIFIC: &[&[Key]] = &[
-    &[
-        pill("Shift", Press::Shift),
-        pill("unit", Press::NextUnit),
-        pill("digits", Press::MoreDigits),
-        pill(DECIMAL, Press::Decimal),
-    ],
     &[
         f("x^(-1)", Type("^-1")).or("x!", Type("!")),
         f("nCr", Type("nCr(|, )")).or("nPr", Type("nPr(|, )")),
         f("°", Type("°")).or("rad", Type(" rad")),
         f("to", Type(" to ")),
+        f("unit", Press::NextUnit),
+        f(DECIMAL, Press::Decimal).or("digits", Press::MoreDigits),
     ],
     &[
         f("√x", Type("sqrt(|)")).or("cbrt(x)", Type("cbrt(|)")),
@@ -146,14 +127,6 @@ const SCIENTIFIC: &[&[Key]] = &[
     ],
 ];
 
-/// Each arrow, and which way it is from the middle.
-const ARROWS: [(Face, Vec2); 4] = [
-    (("▲", Press::Up), vec2(0.0, -1.0)),
-    (("▼", Press::Down), vec2(0.0, 1.0)),
-    (("◀", Press::Left), vec2(-1.0, 0.0)),
-    (("▶", Press::Right), vec2(1.0, 0.0)),
-];
-
 const NUMBERS: &[&[Key]] = &[
     &[n("7"), n("8"), n("9"), c("Del", Press::Delete), c("AC", Press::Clear)],
     &[n("4"), n("5"), n("6"), op("×", " * "), op("÷", " / ")],
@@ -164,80 +137,128 @@ const NUMBERS: &[&[Key]] = &[
 const GAP: f32 = 5.0;
 /// Room above a row for what is printed there.
 const ABOVE: f32 = 13.0;
-/// Wide enough for the functions to go beside the numbers.
-const WIDE: f32 = 760.0;
+/// How much wider than tall the keys would ideally be. Those on a real calculator are about
+/// this shape, and a keypad with room to spare keeps it rather than stretching.
+const FUNCTION_SHAPE: f32 = 1.9;
+const NUMBER_SHAPE: f32 = 1.7;
+/// How much flatter they can be made to fill the width.
+const FLATTER: f32 = 1.15;
+/// The keypad is narrower than this only in a narrower window.
+const NARROW: f32 = 370.0;
+const WIDEST: f32 = 640.0;
 
-/// Keys that go together, and how tall they are.
+/// Keys that go together.
 struct Block {
     rows: &'static [&'static [Key]],
-    key: f32,
-    /// Whether the first two rows are around the arrows.
-    arrows: bool,
+    columns: usize,
+    shape: f32,
+    /// The size of each key, once that has been decided.
+    key: Vec2,
 }
 
 impl Block {
-    fn above(row: &[Key]) -> f32 {
-        if row.iter().any(|k| k.second.is_some() || matches!(k.kind, Kind::Pill)) { ABOVE } else { 0.0 }
+    fn new(rows: &'static [&'static [Key]], columns: usize, shape: f32) -> Block {
+        Block { rows, columns, shape, key: Vec2::ZERO }
     }
 
-    fn height(&self) -> f32 {
-        self.rows.iter().map(|row| Block::above(row) + self.key + GAP).sum::<f32>() - GAP
+    fn above(row: &[Key]) -> f32 {
+        if row.iter().any(|k| k.second.is_some()) { ABOVE } else { 0.0 }
+    }
+
+    /// Everything but the keys themselves.
+    fn spacing(&self) -> Vec2 {
+        let labels: f32 = self.rows.iter().map(|row| Block::above(row)).sum();
+        vec2(GAP * (self.columns - 1) as f32, labels + GAP * (self.rows.len() - 1) as f32)
+    }
+
+    fn size(&self) -> Vec2 {
+        self.spacing() + self.key * vec2(self.columns as f32, self.rows.len() as f32)
+    }
+
+    fn fit_width(&mut self, width: f32, flatter: f32) {
+        let x = (width - self.spacing().x) / self.columns as f32;
+        self.key = vec2(x, x / (self.shape * flatter));
+    }
+
+    fn fit_height(&mut self, height: f32) {
+        let y = (height - self.spacing().y) / self.rows.len() as f32;
+        self.key = vec2(y * self.shape, y);
     }
 }
 
-fn blocks(mode: Mode, width: f32, window: f32) -> (Vec<Block>, bool) {
-    // The keys grow and shrink with the window, within reason.
-    let scale = (window / 820.0).clamp(0.8, 1.25);
-    match mode {
-        Mode::Simple => (vec![Block { rows: SIMPLE, key: 50.0 * scale, arrows: false }], false),
-        Mode::Advanced => {
-            let functions = Block { rows: SCIENTIFIC, key: 23.0 * scale, arrows: true };
-            let mut numbers = Block { rows: NUMBERS, key: 31.0 * scale, arrows: false };
-            if width >= WIDE {
-                numbers.key += (functions.height() - numbers.height()) / NUMBERS.len() as f32;
-            }
-            (vec![functions, numbers], width >= WIDE)
+struct Pad {
+    blocks: Vec<Block>,
+    /// Whether they go side by side.
+    beside: bool,
+}
+
+impl Pad {
+    fn size(&self) -> Vec2 {
+        let sizes = self.blocks.iter().map(Block::size);
+        let gaps = (self.blocks.len() - 1) as f32;
+        if self.beside {
+            sizes.fold(vec2(gaps * GAP * 3.0, 0.0), |a, b| vec2(a.x + b.x, a.y.max(b.y)))
+        } else {
+            sizes.fold(vec2(0.0, gaps * GAP), |a, b| vec2(a.x.max(b.x), a.y + b.y))
         }
     }
-}
 
-/// How much room the keys need, in a window as tall as `window`.
-pub fn height(mode: Mode, width: f32, window: f32) -> f32 {
-    let (blocks, beside) = blocks(mode, width, window);
-    let heights = blocks.iter().map(Block::height);
-    if beside { heights.fold(0.0, f32::max) } else { heights.sum::<f32>() + GAP * (blocks.len() - 1) as f32 }
+    /// Finds the size for the keys, in a window as tall as `window`.
+    fn new(mode: Mode, width: f32, window: f32) -> Pad {
+        let blocks = || match mode {
+            Mode::Simple => vec![Block::new(SIMPLE, 4, NUMBER_SHAPE)],
+            Mode::Advanced => vec![Block::new(SCIENTIFIC, 6, FUNCTION_SHAPE), Block::new(NUMBERS, 5, NUMBER_SHAPE)],
+        };
+        // Leave enough for the display, which matters most when there isn't much.
+        let tallest = (window * 0.56).max((window - 240.0).min(400.0));
+        let over = |width: f32, flatter: f32| {
+            let mut pad = Pad { blocks: blocks(), beside: false };
+            pad.blocks.iter_mut().for_each(|b| b.fit_width(width, flatter));
+            pad
+        };
+        let beside = |height: f32| {
+            let mut pad = Pad { blocks: blocks(), beside: true };
+            pad.blocks.iter_mut().for_each(|b| b.fit_height(height));
+            pad
+        };
+        let steps = |from: f32, to: f32| (0..=100).map(move |i| from + (to - from) * i as f32 / 100.0);
+        let fits = |pad: &Pad| pad.size().y <= tallest && pad.size().x <= width + 0.1;
+        let (most, least) = (width.min(WIDEST), width.min(NARROW));
+        let stacked = steps(1.0, FLATTER).map(|f| over(most, f)).find(fits);
+        let stacked = stacked.or_else(|| steps(most, least).map(|w| over(w, FLATTER)).find(fits));
+        // Side by side is only worth it if the labels still fit on the keys.
+        let level = steps(tallest, 200.0).map(beside).find(fits).filter(|p| p.blocks.len() > 1 && p.blocks[0].key.x >= 50.0);
+        match (stacked, level) {
+            (Some(a), Some(b)) => if a.blocks[0].key.x >= b.blocks[0].key.x { a } else { b },
+            (Some(pad), None) | (None, Some(pad)) => pad,
+            // There is no good way, so make them as flat as they have to be.
+            (None, None) => steps(FLATTER, 2.0).map(|f| over(least, f)).find(fits).unwrap_or_else(|| over(least, 2.0)),
+        }
+    }
 }
 
 /// Draws the keys, and returns what was pressed.
-pub fn show(ui: &mut Ui, mode: Mode, shift: bool, window: f32) -> Option<Press> {
-    let width = ui.available_width();
-    let (blocks, beside) = blocks(mode, width, window);
-    let (all, _) = ui.allocate_exact_size(Vec2::new(width, height(mode, width, window)), Sense::hover());
+pub fn show(ui: &mut Ui, mode: Mode, window: f32) -> Option<Press> {
+    let pad = Pad::new(mode, ui.available_width(), window);
+    let room = vec2(ui.available_width(), pad.size().y);
+    let (all, _) = ui.allocate_exact_size(room, Sense::hover());
+    // Only with the pointer here, as Shift is also for typing.
+    let shift = ui.rect_contains_pointer(all) && ui.input(|i| i.modifiers.shift);
     let mut pressed = None;
-    let mut at = all.min;
-    for block in &blocks {
-        let wide = if beside { (width - GAP * 3.0) / 2.0 } else { width };
+    let mut at = pos2(all.center().x - pad.size().x / 2.0, all.top());
+    for block in &pad.blocks {
         let mut y = at.y;
         for row in block.rows {
-            let above = Block::above(row);
-            let beside_arrows = block.arrows && row.len() == ARROWS.len();
-            let columns = row.len() + if beside_arrows { 2 } else { 0 };
-            let each = (wide - GAP * (columns - 1) as f32) / columns as f32;
+            y += Block::above(row);
             for (i, key) in row.iter().enumerate() {
-                let column = if beside_arrows && i >= 2 { i + 2 } else { i };
-                let x = at.x + (each + GAP) * column as f32;
-                let rect = Rect::from_min_size(pos2(x, y + above), vec2(each, block.key));
-                pressed = pressed.or(show_key(ui, key, rect, shift));
+                let x = at.x + (block.key.x + GAP) * i as f32;
+                pressed = pressed.or(show_key(ui, key, Rect::from_min_size(pos2(x, y), block.key), shift));
             }
-            y += above + block.key + GAP;
+            y += block.key.y + GAP;
         }
-        if block.arrows {
-            let height = (ABOVE + block.key + GAP) * 2.0 - GAP;
-            let rect = Rect::from_center_size(pos2(at.x + wide / 2.0, at.y + height / 2.0), vec2(wide / 3.0, height));
-            pressed = pressed.or(show_arrows(ui, rect.shrink2(vec2(6.0, 1.0))));
-        }
-        if beside {
-            at.x += wide + GAP * 3.0;
+        let size = block.size();
+        if pad.beside {
+            at.x += size.x + GAP * 3.0;
         } else {
             at.y = y;
         }
@@ -261,79 +282,42 @@ fn lit(response: &Response, fill: Color32) -> Color32 {
     }
 }
 
-fn interact(ui: &Ui, label: &str, press: Press, rect: Rect, id: Id) -> Response {
-    let response = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
-    match about(press) {
-        Some(about) => response.on_hover_text(about),
-        None => response,
-    }
-}
-
 fn show_key(ui: &mut Ui, key: &Key, rect: Rect, shift: bool) -> Option<Press> {
     let second = key.second.filter(|_| shift);
     let (label, press) = second.unwrap_or(key.face);
-    let response = interact(ui, label, press, rect, key_id(key.face.0));
-    let active = press == Press::Shift && shift;
+    let response = ui.interact(rect, key_id(key.face.0), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
     let fill = match key.kind {
         Kind::Function => theme::FUNCTION_KEY,
         Kind::Number => theme::NUMBER_KEY,
         Kind::Command => theme::COMMAND_KEY,
-        Kind::Pill if active => theme::SHIFTED,
-        Kind::Pill => theme::NUMBER_KEY,
     };
     let fill = lit(&response, fill);
-    let above = Rect::from_min_max(pos2(rect.left(), rect.top() - ABOVE), rect.right_top());
-    let pill = matches!(key.kind, Kind::Pill);
-    let (rect, radius) = match pill {
-        true => (rect.shrink2(vec2(rect.width() * 0.1, 1.0)), rect.height() / 2.0),
-        false => (rect, 5.0),
-    };
     // Raised out of the case, with the light from above.
     let down = response.is_pointer_button_down_on();
-    ui.painter().rect_filled(rect.expand(1.0).translate(vec2(0.0, 1.0)), radius + 1.0, theme::EDGE);
-    ui.painter().rect_filled(rect, radius, fill.lerp_to_gamma(Color32::BLACK, 0.25));
+    ui.painter().rect_filled(rect.expand(1.0).translate(vec2(0.0, 1.0)), 6.0, theme::EDGE);
+    ui.painter().rect_filled(rect, 5.0, fill.lerp_to_gamma(Color32::BLACK, 0.25));
     let top = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - if down { 0.0 } else { 2.0 }));
     let shine = Stroke::new(1.0, fill.lerp_to_gamma(Color32::WHITE, 0.12));
-    ui.painter().rect(top, radius, fill, shine, StrokeKind::Inside);
-    if pill {
-        let color = if press == Press::Shift { theme::SHIFTED } else { theme::PRINT };
-        typeset::centred(ui, &face(label), 10.5, above, color);
-        return response.clicked().then_some(press);
-    }
+    ui.painter().rect(top, 5.0, fill, shine, StrokeKind::Inside);
     let size = match key.kind {
-        Kind::Function => (rect.height() * 0.58).clamp(12.0, 17.0),
-        _ => (rect.height() * 0.55).clamp(14.0, 26.0),
+        Kind::Function => (rect.height() * 0.5).clamp(12.0, 19.0),
+        _ => (rect.height() * 0.5).clamp(14.0, 28.0),
     };
     let text = if second.is_some() { theme::SHIFTED } else { Color32::WHITE };
     typeset::centred(ui, &face(label), size, top.shrink2(vec2(3.0, 1.0)), text);
     if let Some((second, _)) = key.second {
+        let above = Rect::from_min_max(pos2(rect.left(), rect.top() - ABOVE), rect.right_top());
         typeset::centred(ui, &face(second), 10.5, above, theme::SHIFTED);
     }
-    response.clicked().then_some(press)
-}
-
-/// One oval key that does something different on each side.
-fn show_arrows(ui: &mut Ui, rect: Rect) -> Option<Press> {
-    let (centre, radius) = (rect.center(), rect.size() / 2.0);
-    let oval = |centre, radius, fill| EllipseShape::filled(centre, radius, fill);
-    ui.painter().add(oval(centre + vec2(0.0, 1.0), radius + Vec2::splat(1.5), theme::EDGE));
-    ui.painter().add(oval(centre, radius, theme::NUMBER_KEY.lerp_to_gamma(Color32::BLACK, 0.25)));
-    ui.painter().add(oval(centre - vec2(0.0, 1.0), radius - vec2(0.5, 1.0), theme::NUMBER_KEY));
-    let mut pressed = None;
-    for ((label, press), way) in ARROWS {
-        // Left and right have the full height of their ends, and the others share the middle.
-        let size = if way.x != 0.0 { vec2(rect.width() * 0.3, rect.height() * 0.8) } else { rect.size() * vec2(0.4, 0.5) };
-        let area = Rect::from_center_size(centre + way * (radius - size / 2.0), size);
-        let response = interact(ui, about(press).as_deref().unwrap_or(label), press, area, key_id(label));
-        let lively = response.hovered() || response.has_focus();
-        let color = if lively { theme::SHIFTED } else { Color32::WHITE };
-        typeset::centred(ui, &face(label), 10.0, Rect::from_center_size(centre + way * radius * 0.74, Vec2::splat(14.0)), color);
-        if response.clicked() {
-            pressed = Some(press);
-        }
+    let other = key.second.map(|(label, press)| format!("Right-click: {}", about(press).unwrap_or(label.into())));
+    let hint = [about(key.face.1), other].into_iter().flatten().collect::<Vec<_>>().join("\n");
+    let response = if hint.is_empty() { response } else { response.on_hover_text(hint) };
+    if response.clicked() {
+        return Some(press);
     }
-    pressed
+    // Holding a finger on it does the same.
+    key.second.filter(|_| response.secondary_clicked() || response.long_touched()).map(|(_, press)| press)
 }
 
 fn face(label: &str) -> Math {
@@ -361,20 +345,41 @@ fn about(press: Press) -> Option<String> {
         Press::Store => "store this as x".into(),
         Press::Decimal => "change the answer to or from a decimal".into(),
         Press::NextUnit => "show the answer in the next unit (Alt+U)".into(),
-        Press::Shift => "use what is written above the next key".into(),
         Press::MoreDigits => "work out more digits (Alt+M)".into(),
-        Press::Up => "the calculation before (Up)".into(),
-        Press::Down => "the calculation after (Down)".into(),
-        Press::Left => "move left (Left)".into(),
-        Press::Right => "move right (Right)".into(),
         Press::Delete | Press::Enter => return None,
     })
 }
 
 #[cfg(test)]
 pub fn faces(mode: Mode) -> Vec<Face> {
-    let (blocks, _) = blocks(mode, 500.0, 800.0);
-    let keys = blocks.iter().flat_map(|b| b.rows.iter().copied().flatten());
-    let arrows = ARROWS.iter().map(|a| a.0).filter(|_| mode == Mode::Advanced);
-    keys.flat_map(|k| [Some(k.face), k.second]).flatten().chain(arrows).collect()
+    let keys = Pad::new(mode, 500.0, 800.0).blocks;
+    let keys = keys.iter().flat_map(|b| b.rows.iter().copied().flatten());
+    keys.flat_map(|k| [Some(k.face), k.second]).flatten().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_keep_their_shape() {
+        for mode in [Mode::Simple, Mode::Advanced] {
+            for width in (340..2000).step_by(20) {
+                for window in (620..1500).step_by(20) {
+                    let (width, window) = (width as f32, window as f32);
+                    let pad = Pad::new(mode, width, window);
+                    let size = pad.size();
+                    let context = format!("{mode:?} in {width} by {window}: {size:?}");
+                    assert!(size.x <= width + 0.2 && size.y <= window - 220.0, "{context}");
+                    for block in &pad.blocks {
+                        let shape = block.key.x / block.key.y;
+                        // Only the smallest windows need them any flatter.
+                        let flattest = if window < 800.0 { 2.8 } else { 2.3 };
+                        assert!((1.5..flattest).contains(&shape), "{context}, {:?}", block.key);
+                        assert!(block.key.y > 19.0, "{context}, {:?}", block.key);
+                    }
+                }
+            }
+        }
+    }
 }

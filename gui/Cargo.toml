@@ -8,3 +8,7 @@ engine = { path = "../engine" }
 # OpenGL rather than wgpu, as it builds to a much smaller program.
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "persistence", "wayland", "x11"] }
 serde = { version = "1", features = ["derive"] }
+
+[target.'cfg(windows)'.dependencies]
+# Only for the colours of the title bar. This has to be the version that eframe uses.
+winit = { version = "0.30", default-features = false }
