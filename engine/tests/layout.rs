@@ -1,6 +1,6 @@
 //! Checks that layouts mean the same as the text they came from.
 
-use engine::{Layout, Vars, evaluate};
+use engine::{Form, Layout, Vars, evaluate};
 
 /// The layout as text, with brackets wherever the drawing shows what belongs together.
 fn write(x: &Layout) -> String {
@@ -201,8 +201,20 @@ fn layouts_mean_what_the_text_does() {
             assert!(!matches!(layout, Layout::Text(_)) || !view.input.contains(['/', '^', '√']), "not read: {}", view.input);
             let context = format!("{text}: {}", view.input);
             assert_eq!(decimal(&write(&layout), &context), decimal(&view.input, &context), "{context}");
+            // Repeating digits are in brackets, but aren't multiplied.
+            if view.is_exact() && view.form != Form::RepeatingDecimal {
+                assert_eq!(decimal(&write(&view.layout), &context), decimal(&view.input, &context), "{context}");
+            }
         }
     }
+}
+
+#[test]
+fn answers_are_one_fraction() {
+    let views = evaluate("14/5", &Vars::new()).unwrap().views(12);
+    let factors = views.iter().find(|v| v.form == Form::PrimeFactors).unwrap();
+    assert_eq!(factors.text, "2·7/5");
+    assert!(matches!(factors.layout, Layout::Fraction(..)));
 }
 
 #[test]

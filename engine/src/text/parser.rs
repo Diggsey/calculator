@@ -10,8 +10,8 @@
 use crate::Error;
 use crate::quantity::functions;
 use crate::quantity::units::{BEFORE, Unit};
+use crate::syntax::{Join, Line, Syntax, Target, UnitSyntax};
 use crate::text::lexer::{Token, error, number, tokens};
-use crate::text::syntax::{Join, Line, Syntax, Target, UnitSyntax};
 use std::collections::HashSet;
 
 /// Enough for anything written by hand. Whatever goes through a tree does so recursively.
@@ -56,7 +56,8 @@ pub(crate) fn line(text: &str) -> Result<Line, Error> {
     let about = p.eat('≈');
     let value = p.whole()?;
     p.end()?;
-    Ok(Line { name, about, value })
+    let value = if about { Syntax::About(Box::new(value)) } else { value };
+    Ok(Line { name, value })
 }
 
 /// Reads a unit as it is displayed. Nothing at all is the unit of a plain number.
@@ -432,7 +433,7 @@ impl Parser {
                 arguments.push(self.inside(false)?);
             }
             self.expect(')')?;
-            return Ok(Syntax::Call(f, name, arguments));
+            return Ok(Syntax::Call(name, arguments));
         }
         if !is_unit {
             return Ok(Syntax::Name(name));

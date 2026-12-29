@@ -6,6 +6,7 @@ use crate::worker::State;
 use eframe::egui::{Label, RichText, ScrollArea, Ui};
 use engine::Layout;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 
 /// The sizes of the text, other than for the last result.
 const CALCULATION: f32 = 14.0;
@@ -17,6 +18,9 @@ pub struct Entry {
     pub input: String,
     /// `None` until it has been worked out.
     pub result: Option<Result<String, String>>,
+    /// How to draw the result. History from before this was kept doesn't have it.
+    #[serde(default)]
+    pub layout: Option<Layout>,
     /// What to type to get the result back, and its decimal. Empty if there is nothing.
     #[serde(default)]
     pub exact: String,
@@ -29,7 +33,7 @@ pub struct Entry {
 
 impl Entry {
     pub fn new(input: String) -> Entry {
-        Entry { input, result: None, exact: String::new(), decimal: String::new(), at: platform::now() }
+        Entry { input, result: None, layout: None, exact: String::new(), decimal: String::new(), at: platform::now() }
     }
 
     /// The exact result, as something to type.
@@ -43,6 +47,7 @@ impl Entry {
     pub fn show(&mut self, state: &State) {
         let Some(view) = state.shown() else { return };
         self.result = Some(Ok(view.text.clone()));
+        self.layout = Some(view.layout.clone());
         // The form shown, or the simplest if that one has been cut short.
         let exact = Some(view).filter(|v| v.exact).or(state.views.iter().find(|v| v.exact));
         self.exact = exact.map_or(String::new(), |v| v.input.clone());
@@ -109,7 +114,8 @@ pub fn show(ui: &mut Ui, entries: &[Entry], largest: f32) -> Option<Action> {
                     ui.add(Label::new(RichText::new(e).color(ui.visuals().error_fg_color)).wrap());
                 }
                 Some(Ok(text)) => {
-                    let result = typeset::show(ui, &Layout::read(text), text, style(size, strong));
+                    let layout = entry.layout.as_ref().map_or_else(|| Cow::Owned(Layout::read(text)), Cow::Borrowed);
+                    let result = typeset::show(ui, &layout, text, style(size, strong));
                     result.context_menu(|ui| action = menu(ui).or(action.take()));
                     if result.on_hover_text("Click to copy, right-click for more").clicked() {
                         action = entry.copy().map(Action::Copy);

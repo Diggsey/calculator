@@ -3,7 +3,7 @@
 
 use crate::lane::Lane;
 use eframe::egui::Context;
-use engine::{ANSWER, DEFAULT_DIGITS, Session};
+use engine::{ANSWER, DEFAULT_DIGITS, Layout, Session};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -64,7 +64,7 @@ pub struct Preview {
     /// What was typed.
     pub text: String,
     /// Its simplest form, or nothing if it isn't a finished expression.
-    pub result: Option<String>,
+    pub result: Option<View>,
     /// The units it could be converted to, starting with the one it is in.
     pub units: Vec<String>,
 }
@@ -94,22 +94,29 @@ pub struct State {
 pub struct View {
     pub label: String,
     pub text: String,
+    pub layout: Layout,
     pub number: String,
     pub input: String,
     pub exact: bool,
 }
 
+impl View {
+    fn of(view: &engine::View) -> View {
+        View {
+            label: view.label().into(),
+            text: view.text.clone(),
+            layout: view.layout.clone(),
+            number: view.number.clone(),
+            input: view.input.clone(),
+            exact: view.is_exact(),
+        }
+    }
+}
+
 impl State {
     fn of(session: &Session) -> State {
-        let view = |v: &engine::View| View {
-            label: v.label().into(),
-            text: v.text.clone(),
-            number: v.number.clone(),
-            input: v.input.clone(),
-            exact: v.is_exact(),
-        };
         State {
-            views: session.views().iter().map(view).collect(),
+            views: session.views().iter().map(View::of).collect(),
             form: session.form(),
             units: session.units(),
             unit: session.unit(),
@@ -149,7 +156,7 @@ impl Calculator {
             Task::Preview { values, text } => {
                 self.recall(values);
                 let mut session = self.session.clone();
-                let result = session.enter(&text).ok().map(|views| views[0].text.clone());
+                let result = session.enter(&text).ok().map(|views| View::of(&views[0]));
                 let units = if result.is_some() { session.conversions() } else { vec![] };
                 Answer::Preview(Preview { text, result, units })
             }

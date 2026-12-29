@@ -562,7 +562,7 @@ impl App {
                     }
                     let color = ui.visuals().text_color();
                     let style = Style { size: 14.0, color, selected: i == self.state.form, one_line: true };
-                    if typeset::show(ui, &engine::Layout::read(&view.text), &view.text, style).clicked() {
+                    if typeset::show(ui, &view.layout, &view.text, style).clicked() {
                         request = Some(Request::Form(i));
                     }
                 });
@@ -591,10 +591,15 @@ impl App {
         // Always as tall as a fraction, so that the input doesn't move while typing.
         ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), PREVIEW_HEIGHT), Layout::left_to_right(Align::Center), |ui| {
             ui.set_min_height(PREVIEW_HEIGHT);
-            if let Some(result) = self.preview().and_then(|p| p.result.as_deref()) {
-                let layout = engine::Layout::Row(vec![engine::Layout::Text("= ".into()), engine::Layout::read(result)]);
+            if let Some(result) = self.preview().and_then(|p| p.result.as_ref()) {
+                let layout = engine::Layout::Row(vec![engine::Layout::Text("= ".into()), result.layout.clone()]);
                 let color = ui.visuals().weak_text_color();
-                typeset::show(ui, &layout, &format!("= {result}"), Style { size: 14.0, color, selected: false, one_line: true });
+                typeset::show(
+                    ui,
+                    &layout,
+                    &format!("= {}", result.text),
+                    Style { size: 14.0, color, selected: false, one_line: true },
+                );
             }
         });
         self.editor.show(ui, if self.mode == Mode::Simple { 24.0 } else { 18.0 });

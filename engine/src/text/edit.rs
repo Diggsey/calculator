@@ -5,10 +5,10 @@ use crate::Error;
 use crate::quantity::functions;
 use crate::quantity::units::{BEFORE, Unit};
 use crate::session::ANSWER;
+use crate::syntax::{Join, Syntax};
 use crate::text::eval::{self, Vars};
 use crate::text::lexer::{self, Lexeme};
 use crate::text::parser;
-use crate::text::syntax::{Join, Syntax};
 
 /// What part of some text is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

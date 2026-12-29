@@ -5,6 +5,7 @@
 
 use crate::Error;
 use crate::exact::expr::{Expr, Func, Q, int, ratio};
+use crate::syntax::{Syntax, UnitSyntax};
 use num_traits::{One, Signed, ToPrimitive, Zero};
 use std::fmt;
 
@@ -252,6 +253,17 @@ impl Symbol {
         self.unit.size.power_of_ten + self.prefix.map_or(0, |p| p.power_of_ten)
     }
 
+    /// How a power of this is written.
+    fn to_power(self, e: &Q) -> UnitSyntax {
+        let unit = UnitSyntax::Named(self.text());
+        if e.is_one() {
+            return unit;
+        }
+        let exponent = Syntax::from(e);
+        let simple = matches!(exponent, Syntax::Number(_));
+        UnitSyntax::Power(Box::new(unit), Box::new(if simple { exponent } else { exponent.brackets() }))
+    }
+
     fn text(&self) -> String {
         format!("{}{}", self.prefix.map_or("", |p| p.symbol), self.unit.symbol)
     }
@@ -425,13 +437,31 @@ impl Unit {
         if self.is_reasonable() { Ok(self) } else { Err(Error::TooLarge) }
     }
 
-    /// Written with negative powers, such as s^-1, rather than starting with a division.
-    pub(crate) fn without_division(&self) -> String {
-        let parts = self.0.iter().map(|(s, e)| match e.is_one() {
-            true => s.text(),
-            false => format!("{}^({e})", s.text()),
-        });
-        parts.collect::<Vec<_>>().join("·")
+    /// How this is written, unless there is no unit.
+    pub(crate) fn syntax(&self) -> Option<UnitSyntax> {
+        let side = |sign: bool| -> Vec<UnitSyntax> {
+            self.0.iter().filter(|(_, e)| e.is_positive() == sign).map(|(s, e)| s.to_power(&e.abs())).collect()
+        };
+        let (top, mut bottom) = (side(true), side(false));
+        let mut parts: Vec<_> = top.into_iter().map(|x| (false, x)).collect();
+        match bottom.len() {
+            0 => {}
+            1 => parts.push((true, bottom.remove(0))),
+            _ => {
+                let bottom = bottom.into_iter().map(|x| (false, x)).collect();
+                parts.push((true, UnitSyntax::Brackets(Box::new(UnitSyntax::Product(bottom)))));
+            }
+        }
+        match parts.len() {
+            0 => None,
+            1 if !parts[0].0 => Some(parts.remove(0).1),
+            _ => Some(UnitSyntax::Product(parts)),
+        }
+    }
+
+    /// As `syntax`, but with negative powers instead of a division.
+    pub(crate) fn without_division(&self) -> UnitSyntax {
+        UnitSyntax::Product(self.0.iter().map(|(s, e)| (false, s.to_power(e))).collect())
     }
 
     /// Whether its powers are small enough to work with.
@@ -579,22 +609,6 @@ impl PartialEq for Unit {
 
 impl fmt::Display for Unit {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let side = |sign: bool| {
-            let parts = self.0.iter().filter(move |(_, e)| e.is_positive() == sign);
-            parts
-                .map(|(s, e)| match e.abs() {
-                    e if e.is_one() => s.text(),
-                    e if e.is_integer() => format!("{}^{e}", s.text()),
-                    e => format!("{}^({e})", s.text()),
-                })
-                .collect::<Vec<_>>()
-        };
-        let (top, bottom) = (side(true), side(false));
-        write!(f, "{}", top.join("·"))?;
-        match bottom.len() {
-            0 => Ok(()),
-            1 => write!(f, "/{}", bottom[0]),
-            _ => write!(f, "/({})", bottom.join("·")),
-        }
+        self.syntax().map_or(Ok(()), |x| write!(f, "{x}"))
     }
 }

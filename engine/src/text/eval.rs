@@ -6,9 +6,9 @@ use crate::exact::expr::{Expr, int, ratio};
 use crate::quantity::Quantity;
 use crate::quantity::functions;
 use crate::quantity::units::{self, BEFORE, Unit};
+use crate::syntax::{Join, Syntax, UnitSyntax};
 use crate::text::lexer;
 use crate::text::parser;
-use crate::text::syntax::{Join, Syntax, UnitSyntax};
 use std::collections::BTreeMap;
 
 /// Stored values by name.
@@ -70,7 +70,8 @@ fn value(node: &Syntax, vars: &Vars) -> Result<Quantity, Error> {
             Expr::Num(lexer::number(whole)? + lexer::number(top)? / lexer::number(bottom)?).into()
         }
         Syntax::Name(name) => named(name, vars)?,
-        Syntax::Call(f, _, arguments) => {
+        Syntax::Call(name, arguments) => {
+            let f = functions::function(name).expect("only functions are read as calls");
             let arguments = arguments.iter().map(|x| value(x, vars)).collect::<Result<Vec<_>, _>>()?;
             f.apply(&arguments)?
         }
@@ -111,6 +112,9 @@ fn value(node: &Syntax, vars: &Vars) -> Result<Quantity, Error> {
                 x = x.to(unit_of(&target.unit, vars)?.check()?)?;
             }
             x
+        }
+        Syntax::Repeating(..) | Syntax::About(_) | Syntax::Words(_) => {
+            return Err(Error::Parse("this is how an answer is shown, and not a calculation".into()));
         }
     })
 }

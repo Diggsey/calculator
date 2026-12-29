@@ -4,11 +4,12 @@
 
 use crate::quantity::functions::{self, Drawn};
 use crate::quantity::units::BEFORE;
+use crate::syntax::{Join, Syntax, UnitSyntax};
 use crate::text::parser;
-use crate::text::syntax::{Join, Syntax, UnitSyntax};
 
 /// Something to draw. Brackets that the layout makes unnecessary have been left out.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Layout {
     /// Written as it is.
     Text(String),
@@ -65,9 +66,6 @@ impl Layout {
     pub fn read(from: &str) -> Layout {
         let Ok(line) = parser::line(from) else { return text(from) };
         let mut parts: Vec<Layout> = line.name.iter().map(|name| Layout::Text(format!("{name} = "))).collect();
-        if line.about {
-            parts.push(text("≈ "));
-        }
         parts.push(layout(&line.value));
         row(parts)
     }
@@ -89,7 +87,7 @@ impl Layout {
     }
 }
 
-fn layout(node: &Syntax) -> Layout {
+pub(crate) fn layout(node: &Syntax) -> Layout {
     let boxed = |x: &Syntax| Box::new(layout(x));
     match node {
         Syntax::Number(n) => text(n),
@@ -97,7 +95,10 @@ fn layout(node: &Syntax) -> Layout {
         Syntax::Mixed(whole, top, bottom) => Layout::Row(vec![text(whole), over(text(top), text(bottom))]),
         // Such as π for pi.
         Syntax::Name(name) => text(functions::constant(name).map_or(name, |c| c.aliases.first().unwrap_or(&c.name))),
-        Syntax::Call(f, name, arguments) => call(f, name, arguments),
+        Syntax::Call(name, arguments) => call(name, arguments),
+        Syntax::Repeating(start, cycle) => Layout::Row(vec![text(start), Layout::Brackets(Box::new(text(cycle)))]),
+        Syntax::About(x) => row(vec![text("≈ "), layout(x)]),
+        Syntax::Words(words) => text(words),
         Syntax::Brackets(x) => Layout::Brackets(boxed(x)),
         Syntax::Bars(x) => Layout::Bars(boxed(x)),
         Syntax::Root(x) => Layout::Root(None, Box::new(layout(x).bare())),
@@ -137,12 +138,14 @@ fn measured(x: &Syntax, unit: &UnitSyntax, first: bool) -> Layout {
     if first && matches!(&number, Layout::Brackets(inside) if matches!(**inside, Layout::Fraction(..))) {
         number = number.bare();
     }
+    // An answer such as 2 /s, which is typed as a division.
+    if let UnitSyntax::Product(parts) = unit
+        && let [(true, x)] = &parts[..]
+    {
+        return over(number, unit_layout(x));
+    }
+    let attached = unit.is_attached();
     let unit = unit_layout(unit);
-    let start = match &unit {
-        Layout::Row(xs) => &xs[0],
-        x => x,
-    };
-    let attached = matches!(start, Layout::Text(t) if t == "°" || t == "%");
     row(if attached { vec![number, unit] } else { vec![number, text(" "), unit] })
 }
 
@@ -169,19 +172,21 @@ fn product(first: &Syntax, rest: &[(Join, Syntax)]) -> Layout {
                 if brackets || parts.last().is_some_and(Layout::ends_with_digit) { "" } else { " " }
             }
         };
-        parts.push(text(sign));
+        if !sign.is_empty() {
+            parts.push(text(sign));
+        }
         parts.push(match x {
             Syntax::Measured(x, unit) => measured(x, unit, false),
             x => layout(x),
         });
     }
-    parts.retain(|x| *x != text(""));
     row(sign.into_iter().chain(parts).collect())
 }
 
-fn call(f: &functions::Function, name: &str, arguments: &[Syntax]) -> Layout {
+fn call(name: &str, arguments: &[Syntax]) -> Layout {
     let boxed = |i: usize| Box::new(layout(&arguments[i]));
-    match (f.drawn, arguments.len()) {
+    let drawn = functions::function(name).map_or(Drawn::Call, |f| f.drawn);
+    match (drawn, arguments.len()) {
         (Drawn::Root(None), 1) => Layout::Root(None, boxed(0)),
         (Drawn::Root(Some(n)), 1) => Layout::Root(Some(Box::new(text(n))), boxed(0)),
         (Drawn::NthRoot, 2) => Layout::Root(Some(boxed(1)), boxed(0)),

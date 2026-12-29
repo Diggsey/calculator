@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+# For sending or saving a `Layout`.
+serde = ["dep:serde"]
+
 [dependencies]
 # Its default features are for its own command line.
 egglog = { version = "=3.0.0", default-features = false }
@@ -11,3 +15,4 @@ num-bigint = "0.4"
 num-integer = "0.1"
 num-rational = "0.4"
 num-traits = "0.2"
+serde = { version = "1", features = ["derive"], optional = true }

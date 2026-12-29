@@ -5,4 +5,3 @@ pub(crate) mod eval;
 pub(crate) mod layout;
 mod lexer;
 mod parser;
-mod syntax;

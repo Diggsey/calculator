@@ -147,6 +147,11 @@ fn a_damaged_file_is_not_fatal() {
     let mut storage = Memory::default();
     eframe::Storage::set_string(&mut storage, SAVED, "(entries: [oops".into());
     assert!(App::load(Some(&storage)).entries.is_empty());
+    // As it was before the layout was kept.
+    eframe::Storage::set_string(&mut storage, SAVED, r#"(entries: [(input: "1/2", result: Some(Ok("1/2")))])"#.into());
+    let old = App::load(Some(&storage));
+    assert!(old.entries.len() == 1 && old.entries[0].layout.is_none());
+    Screen::reopened(old, &[]);
     let saved = Saved { values: "x\tnonsense(\t\t\ny\t2\t\t\n".into(), ..Saved::default() };
     let mut s = Screen::reopened(saved, &[]);
     assert_eq!(s.app.problem.as_deref(), Some("couldn't bring back x"));
@@ -776,7 +781,7 @@ fn a_preview_changes_nothing() {
         assert!(start.elapsed().as_secs() < 20, "no preview");
         s.frame(vec![]);
     }
-    assert_eq!(s.app.preview().unwrap().result.as_deref(), Some("5"));
+    assert_eq!(s.app.preview().unwrap().result.as_ref().unwrap().text, "5");
     s.press(Modifiers::NONE, Key::Escape);
     s.enter("x");
     assert_eq!(s.last(), "2");

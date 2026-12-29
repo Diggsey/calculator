@@ -1,5 +1,6 @@
 //! Exact expression trees and their text form.
 
+use crate::syntax::{Join, Syntax};
 use num_bigint::BigInt;
 use num_rational::BigRational;
 use num_traits::{One, Signed, ToPrimitive, Zero};
@@ -265,13 +266,22 @@ fn like_factors(factors: Vec<Expr>, coef: &mut Q) -> Vec<Expr> {
     out
 }
 
-/// How tightly printed text holds together.
+/// How tightly something written holds together.
 #[derive(Clone, Copy, PartialEq, PartialOrd)]
 enum Prec {
     Sum,
     Product,
     Power,
     Atom,
+}
+
+fn prec(x: &Syntax) -> Prec {
+    match x {
+        Syntax::Sum(_) => Prec::Sum,
+        Syntax::Product(..) | Syntax::Negative(..) => Prec::Product,
+        Syntax::Power(..) | Syntax::Root(_) => Prec::Power,
+        _ => Prec::Atom,
+    }
 }
 
 fn negative_exponent(e: &Expr) -> Option<Expr> {
@@ -281,29 +291,26 @@ fn negative_exponent(e: &Expr) -> Option<Expr> {
     }
 }
 
-fn wrap(x: &Expr, min: Prec) -> String {
-    let (text, prec) = render(x);
-    if prec < min { format!("({text})") } else { text }
+/// How x is written, in brackets if it is any looser than this.
+fn wrap(x: &Expr, min: Prec) -> Syntax {
+    let x = x.syntax();
+    if prec(&x) < min { x.brackets() } else { x }
 }
 
 /// Joins factors, leaving out the dot after a number where that reads well.
-fn join_factors(parts: &[String]) -> String {
-    let mut out = String::new();
-    for (i, part) in parts.iter().enumerate() {
-        if i > 0 {
-            let after_number = i == 1 && parts[0].chars().all(|c| c.is_ascii_digit());
-            // `2e5` would read back as a power of ten, and `2·3` as 23.
-            let ambiguous = part.starts_with(|c: char| c.is_ascii_digit() || c == 'e');
-            if !after_number || ambiguous {
-                out.push('·');
-            }
-        }
-        out.push_str(part);
-    }
-    out
+fn join_factors(factors: Vec<Syntax>) -> Syntax {
+    let mut factors = factors.into_iter();
+    let first = factors.next().expect("products are never empty");
+    let after_number = matches!(first, Syntax::Number(_));
+    factors.enumerate().fold(first, |out, (i, x)| {
+        // `2e5` would read back as a power of ten, and `2·3` as 23.
+        let start = if let Syntax::Power(base, _) = &x { &**base } else { &x };
+        let ambiguous = matches!(start, Syntax::Number(_)) || matches!(start, Syntax::Name(name) if name == "e");
+        out.joined(if i == 0 && after_number && !ambiguous { Join::Beside } else { Join::Times('·') }, x)
+    })
 }
 
-fn render_product(xs: &[Expr]) -> (String, Prec) {
+fn product_syntax(xs: &[Expr]) -> Syntax {
     let mut coef = Q::one();
     let (mut top, mut bottom) = (vec![], vec![]);
     for x in xs {
@@ -323,58 +330,54 @@ fn render_product(xs: &[Expr]) -> (String, Prec) {
     let build = |n: BigInt, factors: &[Expr]| {
         let mut parts = vec![];
         if !n.is_one() || factors.is_empty() {
-            parts.push(n.to_string());
+            parts.push(Syntax::number(n));
         }
-        // A lone sum needs no brackets above or below a bar unless it is a denominator.
         parts.extend(factors.iter().map(|f| wrap(f, Prec::Power)));
-        (join_factors(&parts), parts.len())
+        parts
     };
-    let sign = if coef.is_negative() { "-" } else { "" };
-    let (top, _) = build(coef.numer().abs(), &top);
-    let (bottom, count) = build(coef.denom().clone(), &bottom);
-    let text = match (bottom.as_str(), count) {
-        ("1", _) => format!("{sign}{top}"),
-        (_, 1) => format!("{sign}{top}/{bottom}"),
-        _ => format!("{sign}{top}/({bottom})"),
-    };
-    (text, Prec::Product)
+    let mut out = join_factors(build(coef.numer().abs(), &top));
+    if !coef.denom().is_one() || !bottom.is_empty() {
+        let factors = build(coef.denom().clone(), &bottom);
+        let single = factors.len() == 1;
+        let bottom = join_factors(factors);
+        out = out.joined(Join::Over, if single { bottom } else { bottom.brackets() });
+    }
+    out.signed(coef.is_negative())
 }
 
-fn render(x: &Expr) -> (String, Prec) {
-    match x {
-        Expr::Num(q) if q.is_integer() && !q.is_negative() => (q.to_string(), Prec::Atom),
-        Expr::Num(q) => (q.to_string(), Prec::Product),
-        Expr::Pi => ("π".into(), Prec::Atom),
-        Expr::E => ("e".into(), Prec::Atom),
-        Expr::Call(f, a) => (format!("{}({})", f.name(), render(a).0), Prec::Atom),
-        Expr::Add(xs) => {
-            let mut out = String::new();
-            for (i, x) in xs.iter().enumerate() {
-                let text = wrap(x, Prec::Product);
-                match (i, text.strip_prefix('-')) {
-                    (0, _) => out.push_str(&text),
-                    (_, Some(rest)) => out.push_str(&format!(" - {rest}")),
-                    (_, None) => out.push_str(&format!(" + {text}")),
-                }
+impl From<&Q> for Syntax {
+    fn from(q: &Q) -> Syntax {
+        let top = Syntax::number(q.numer().abs());
+        let size = if q.is_integer() { top } else { top.joined(Join::Over, Syntax::number(q.denom())) };
+        size.signed(q.is_negative())
+    }
+}
+
+impl Expr {
+    /// How this is written.
+    pub(crate) fn syntax(&self) -> Syntax {
+        match self {
+            Expr::Num(q) => q.into(),
+            Expr::Pi => Syntax::Name("π".into()),
+            Expr::E => Syntax::Name("e".into()),
+            Expr::Call(f, a) => Syntax::Call(f.name().into(), vec![a.syntax()]),
+            Expr::Add(xs) => {
+                let term = |(i, x)| match wrap(x, Prec::Product) {
+                    Syntax::Negative(1, x) if i > 0 => (true, *x),
+                    x => (false, x),
+                };
+                Syntax::Sum(xs.iter().enumerate().map(term).collect())
             }
-            (out, Prec::Sum)
-        }
-        Expr::Mul(xs) => render_product(xs),
-        Expr::Pow(b, e) => {
-            if negative_exponent(e).is_some() {
-                return render_product(std::slice::from_ref(x));
-            }
-            if matches!(&**e, Expr::Num(q) if *q == ratio(1, 2)) {
-                return (format!("√{}", wrap(b, Prec::Atom)), Prec::Power);
-            }
-            let base = wrap(b, Prec::Atom);
-            (format!("{base}^{}", wrap(e, Prec::Atom)), Prec::Power)
+            Expr::Mul(xs) => product_syntax(xs),
+            Expr::Pow(_, e) if negative_exponent(e).is_some() => product_syntax(std::slice::from_ref(self)),
+            Expr::Pow(b, e) if matches!(&**e, Expr::Num(q) if *q == ratio(1, 2)) => Syntax::Root(Box::new(wrap(b, Prec::Atom))),
+            Expr::Pow(b, e) => wrap(b, Prec::Atom).power(wrap(e, Prec::Atom)),
         }
     }
 }
 
 impl fmt::Display for Expr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&render(self).0)
+        write!(f, "{}", self.syntax())
     }
 }

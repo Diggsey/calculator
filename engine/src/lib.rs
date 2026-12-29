@@ -17,15 +17,15 @@
 //!
 //! ```text
 //! what was typed
-//!   └► Syntax              text::syntax   keeps brackets and what is written together
+//!   └► Syntax              syntax         how it is written, with its brackets
 //!        └► Quantity       quantity       an Expr, which is the exact value, and its unit
 //!             └► Canon     exact::canon   the one standard form, to prove things equal
-//!                  ├► Exprs    exact::search     equal ways to write it ─► text
-//!                  └► decimal  numeric           with proven bounds     ─► text
+//!                  ├► Exprs    exact::search   equal ways to write it ─► Syntax
+//!                  └► decimal  numeric         with proven bounds     ─► Syntax
 //!
-//! any text, typed or an answer
-//!   └► Syntax
-//!        └► Layout         text::layout   what goes over what, for a frontend to draw
+//! Syntax, of what was typed or of an answer
+//!   ├► text                                to copy, save or type again
+//!   └► Layout              text::layout   what goes over what, for a frontend to draw
 //! ```
 //!
 //! For `sin(1) + sin(2)`, the equal `Expr`s are that, `sin(1)·(1 + 2cos(1))` and
@@ -46,6 +46,7 @@ mod numeric;
 mod quantity;
 mod session;
 mod stop;
+mod syntax;
 mod text;
 
 pub use answer::{Answer, evaluate};
