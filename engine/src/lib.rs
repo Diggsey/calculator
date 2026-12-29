@@ -11,6 +11,7 @@ pub mod expr;
 mod factor;
 mod field;
 mod forms;
+pub mod functions;
 mod hyperbolic;
 mod logs;
 mod numeric;

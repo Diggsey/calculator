@@ -11,6 +11,8 @@ Type `help` at the prompt for keys and functions.
 ## How it works
 
 - `engine/src/parse.rs` reads text into an exact expression (`0.1` is 1/10).
+- `engine/src/functions.rs` lists every function and constant, for the parser and for
+  frontends to build help or buttons from.
 - `engine/src/canon.rs` reduces it to a sum of products of irreducible parts. This decides
   most equalities outright, including whether a divisor is zero.
 - `engine/src/forms.rs` and `rules.egg` use egglog to find other ways of writing the value.

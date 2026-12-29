@@ -1,5 +1,6 @@
 mod session;
 
+use engine::functions::{CONSTANTS, FUNCTIONS};
 use reedline::{
     EditCommand, Emacs, KeyCode, KeyModifiers, Prompt, PromptEditMode, PromptHistorySearch,
     Reedline, ReedlineEvent, Signal, default_emacs_keybindings,
@@ -18,13 +19,33 @@ With no expression, opens a prompt, or reads one expression per line from a pipe
   -d, --digits N    significant digits in decimals (default 12, at most 1000)
   -h, --help        show this help";
 
-const HELP: &str = "\
-Tab / Shift+Tab  next / previous form      Alt+M   more digits      Ctrl+D  quit
-Operators  + - * / ^ ! % mod and implied products such as 2pi
-Functions  sqrt cbrt root(x, n) exp ln log2 log10 sin cos tan asin acos atan
-           sinh cosh tanh asinh acosh atanh abs floor ceil
-Constants  pi e; angles are in radians, or write sin(30 deg)
+const KEYS: &str = "\
+Tab / Shift+Tab  next / previous form      Alt+M   more digits      Ctrl+D  quit";
+const SYNTAX: &str = "\
+Operators  + - * / ^ ! % mod |x| and implied products such as 2pi
+Angles     are in radians, or write sin(30 deg) or sin(30°)
 Names      x = 3/4 stores a value; ans is the last answer";
+
+/// A heading, then as many names as fit on each line.
+fn listing(heading: &str, names: impl Iterator<Item = &'static str>) -> String {
+    let mut lines = vec![format!("{heading:<10}")];
+    for name in names {
+        if lines[lines.len() - 1].chars().count() + 1 + name.len() > 80 {
+            lines.push(" ".repeat(10));
+        }
+        let last = lines.len() - 1;
+        lines[last] += &format!(" {name}");
+    }
+    lines.join("\n")
+}
+
+fn help() -> String {
+    // Those with a single argument are clear enough from their names.
+    let functions = FUNCTIONS.iter().map(|f| if f.arguments == (1, 1) { f.name } else { f.usage });
+    let functions = listing("Functions", functions);
+    let constants = listing("Constants", CONSTANTS.iter().map(|c| c.name));
+    format!("{KEYS}\n{functions}\n{constants}\n{SYNTAX}")
+}
 
 struct Line(Option<String>);
 
@@ -61,7 +82,7 @@ fn prompt(digits: usize) -> std::io::Result<()> {
         match editor.read_line(&Line(session.status()))? {
             Signal::Success(line) => match line.trim() {
                 "" => {}
-                "help" | "?" => session.show(HELP),
+                "help" | "?" => session.show(&help()),
                 "quit" | "exit" => return Ok(()),
                 line => {
                     let _ = session.enter(line); // the status line shows any error
@@ -103,7 +124,7 @@ fn main() -> ExitCode {
         match arg.as_str() {
             "-a" | "--all" => all = true,
             "-h" | "--help" => {
-                println!("{USAGE}\n\n{HELP}");
+                println!("{USAGE}\n\n{}", help());
                 return ExitCode::SUCCESS;
             }
             "-d" | "--digits" => match args.next().and_then(|n| n.parse().ok()) {
