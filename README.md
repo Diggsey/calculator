@@ -7,7 +7,8 @@ Tab cycles through different ways of writing the same result.
     cargo run --release -- --all "sqrt(8) + 1/2" # every form, for scripts
     cargo run --release -p calc-gui              # window
 
-The window also works as a web page. This serves it at http://localhost:8080:
+The window also works as a web page, which is at https://diggsey.github.io/calculator/. This
+serves your own copy at http://localhost:8080:
 
     cargo install trunk --version 0.22.3 --locked
     rustup target add wasm32-unknown-unknown
