@@ -268,6 +268,21 @@ pub fn mixed(q: &Q) -> Option<String> {
     split.then(|| format!("{sign}{whole} {rest}/{}", q.denom()))
 }
 
+/// The most decimal places for a decimal to be simpler than a fraction.
+const SHORT_PLACES: usize = 2;
+
+/// All of a decimal, if it isn't a whole number and ends after a place or two.
+pub fn short_decimal(q: &Q) -> Option<String> {
+    let scaled = q.abs() * Q::from_integer(BigInt::from(10).pow(SHORT_PLACES as u32));
+    if q.is_integer() || !scaled.is_integer() {
+        return None;
+    }
+    let digits = format!("{:0>1$}", scaled.to_integer().to_string(), SHORT_PLACES + 1);
+    let (whole, part) = digits.split_at(digits.len() - SHORT_PLACES);
+    let sign = if q.is_negative() { "-" } else { "" };
+    Some(format!("{sign}{whole}.{}", part.trim_end_matches('0')))
+}
+
 /// Whether this is a number written by `mixed`, which has nothing else with a space in it.
 fn is_mixed(number: &str) -> bool {
     number.contains(' ') && number.chars().all(|c| c.is_ascii_digit() || " -/".contains(c)) && !number.contains(" -")

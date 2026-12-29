@@ -1,6 +1,6 @@
 use engine::{Error, Vars, evaluate};
 
-/// The simplest form, but as a fraction rather than a mixed number.
+/// The simplest form, but as a fraction rather than a mixed number or a decimal.
 fn shown(text: &str) -> String {
     let mut views = evaluate(text, &Vars::new()).unwrap_or_else(|e| panic!("{text}: {e}")).views(12);
     let fraction = views.iter().position(|v| v.label == "fraction");
@@ -517,7 +517,7 @@ fn mixed_numbers() {
         ("6/3", "2"),
         ("60 mph to km/h", "96 1752/3125 km/h"),
         ("4/3 to %", "133 1/3%"),
-        ("0 °C to K", "273 3/20 K"),
+        ("0 °C to K", "273.15 K"),
         // Only when it is the whole of the answer.
         ("7/3 + sqrt(2)", "7/3 + √2"),
         ("7pi/3", "7π/3"),
@@ -528,9 +528,9 @@ fn mixed_numbers() {
         ("3 * 1 2/3", "5"),
         ("2 1/2 - 1 1/2", "1"),
         ("33 1/3% * 3", "1"),
-        ("5 1/2 mod 2", "1 1/2"),
-        ("1 1/2 / 3", "1/2"),
-        ("(1 1/2)^2", "2 1/4"),
+        ("5 1/3 mod 2", "1 1/3"),
+        ("1 1/3 / 4", "1/3"),
+        ("(1 1/3)^2", "1 7/9"),
         ("7 /(3 s)", "2 1/3 /s"),
     ] {
         assert_eq!(first(text), want, "{text}");
@@ -538,4 +538,32 @@ fn mixed_numbers() {
     for text in ["1 2/3^2", "1 2/3!", "1 2/3²", "2/1 2/3", "√1 2/3", "1 3/2", "1 2", "1.5 2/3", "2^1 2/3", "1 2 3/4"] {
         assert!(evaluate(text, &Vars::new()).is_err(), "{text}");
     }
+}
+
+#[test]
+fn short_decimals() {
+    for (text, want) in [
+        ("1/2", "0.5"),
+        ("-1/20", "-0.05"),
+        ("193/2", "96.5"),
+        ("7/4 km", "1.75 /km"),
+        ("(7/4) km", "1.75 km"),
+        ("1/8", "1/8"),
+        ("9/8", "1 1/8"),
+        ("1/3", "1/3"),
+        ("5/2 + 1/2", "3"),
+        ("0.01", "0.01"),
+        ("0.001", "1/1000"),
+        ("90 min to h", "1.5 h"),
+        ("20 °C to K", "293.15 K"),
+        ("1/2 + sqrt(2)", "1/2 + √2"),
+    ] {
+        assert_eq!(evaluate(text, &Vars::new()).unwrap().simplest(), want, "{text}");
+    }
+    let labels = |text: &str| -> Vec<_> {
+        evaluate(text, &Vars::new()).unwrap().views(12).into_iter().map(|v| (v.label, v.number)).collect()
+    };
+    let owned = |views: &[(&'static str, &str)]| -> Vec<_> { views.iter().map(|(a, b)| (*a, b.to_string())).collect() };
+    assert_eq!(labels("5/2"), owned(&[("simplest", "2.5"), ("mixed number", "2 1/2"), ("fraction", "5/2")]));
+    assert_eq!(labels("1/2"), owned(&[("simplest", "0.5"), ("fraction", "1/2")]));
 }

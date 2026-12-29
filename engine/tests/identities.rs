@@ -10,7 +10,7 @@ const HIDDEN_ZERO: &str = "root((pi^11 - 11pi^9 + 44pi^7 - 77pi^5 + 55pi^3 - 11p
 /// Without any unit: these are about numbers, and angles are in radians.
 fn simplest(text: &str) -> String {
     let mut views = evaluate(text, &Vars::new()).unwrap_or_else(|e| panic!("{text}: {e}")).views(12);
-    // Rather than a mixed number.
+    // Rather than a mixed number or a short decimal.
     let fraction = views.iter().position(|v| v.label == "fraction");
     views.swap_remove(fraction.unwrap_or(0)).number
 }
@@ -119,7 +119,7 @@ fn view_lists() {
     assert_eq!(views("-7/6"), ["-1 1/6", "-7/6", "-1.1(6)", "-7/(2·3)", "-1.16666666666…"]);
     assert_eq!(views("1/8"), ["1/8", "1/2^3", "0.125"]);
     assert_eq!(views("7"), ["7"]);
-    assert_eq!(views("10/4"), ["2 1/2", "5/2", "2.5"]);
+    assert_eq!(views("10/4"), ["2.5", "2 1/2", "5/2"]);
 }
 
 #[test]

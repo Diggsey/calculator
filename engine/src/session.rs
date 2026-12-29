@@ -154,7 +154,7 @@ impl Session {
     pub fn select_unit(&mut self, unit: usize) -> Result<(), Error> {
         let Some(answer) = self.answer.as_ref().filter(|a| unit < a.units().len()) else { return Ok(()) };
         let (views, value) = (answer.views_in(unit, self.shown)?, answer.quantity(unit)?);
-        // With no decimal of its own, the simplest form is a whole number, so it is one.
+        // With no decimal of its own, the simplest form is a whole number or a short decimal.
         self.current = views.iter().position(|v| v.label == self.wanted).unwrap_or(0);
         (self.unit, self.views) = (unit, views);
         // Carry on from what is on screen.
@@ -291,16 +291,18 @@ mod tests {
     #[test]
     fn a_decimal_can_always_be_seen() {
         let mut s = Session::new(12);
-        s.enter("1500 m to km").unwrap();
+        s.enter("1500 m to mi").unwrap();
         s.previous();
-        assert!(status(&s).unwrap().starts_with("1.5 km "));
+        let first = status(&s);
+        assert!(first.as_ref().unwrap().contains("… mi [decimal "), "{first:?}");
         let count = s.answer.as_ref().unwrap().units().len();
         for _ in 0..count {
             // Whole numbers of metres come between fractions of miles and kilometres.
             s.next_unit();
             assert!(!s.views[s.current].number.contains('/'), "{:?}", status(&s));
         }
-        assert!(status(&s).unwrap().starts_with("1.5 km "));
+        assert_eq!(status(&s), first);
+        assert!(s.other_units().contains(&"1.5 km".into()));
         assert!(s.other_units().iter().all(|line| !line.contains('(') || line.contains(" = ")));
         assert!(s.other_units().contains(&"1500 m".into()));
     }

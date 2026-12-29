@@ -119,7 +119,8 @@ impl Answer {
         self.views(DEFAULT_DIGITS).swap_remove(0).text
     }
 
-    /// Every view in the best unit, in cycle order and ending with the decimal.
+    /// Every view in the best unit, in cycle order. The decimal comes last, unless it is short
+    /// enough to be the simplest.
     pub fn views(&self, digits: usize) -> Vec<View> {
         self.views_in(0, digits).expect("the best unit was tried first")
     }
@@ -137,6 +138,12 @@ impl Answer {
             if let Some(mixed) = views::mixed(&q) {
                 out[0].label = "fraction";
                 out.insert(0, View::new("simplest", mixed));
+            }
+            // And 96.5 is plainer still.
+            if let Some(short) = views::short_decimal(&q) {
+                let mixed = out.iter().any(|v| v.label == "fraction");
+                out[0].label = if mixed { "mixed number" } else { "fraction" };
+                out.insert(0, View::new("simplest", short));
             }
         }
         let decimal = views::decimal(&forms.value, digits);

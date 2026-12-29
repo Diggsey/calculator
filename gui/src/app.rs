@@ -727,7 +727,7 @@ mod tests {
     fn expressions_to_start_with() {
         let s = Screen::new(&["x = 3/4", "x + 1/4", "20 °C to °F"]);
         let results: Vec<_> = s.app.entries.iter().map(|e| e.result.clone().unwrap().unwrap()).collect();
-        assert_eq!(results, ["3/4", "1", "68 °F"]);
+        assert_eq!(results, ["0.75", "1", "68 °F"]);
     }
 
     /// Somewhere to save that isn't a file.
