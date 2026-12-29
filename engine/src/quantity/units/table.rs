@@ -3,47 +3,53 @@
 use super::dimension::*;
 use super::{Logarithm, NamedUnit, Prefix, Prefixes, Ratio, Scale, Size};
 
-const fn prefix(symbol: &'static str, name: &'static str, power_of_ten: i32) -> Prefix {
-    Prefix { symbol, aliases: &[], name, power_of_ten, power_of_two: 0 }
+/// The first symbol is the one that is shown, and the others can be typed instead.
+const fn prefix(symbols: &'static [&'static str], name: &'static str) -> Prefix {
+    let [symbol, aliases @ ..] = symbols else { panic!("a prefix needs a symbol") };
+    Prefix { symbol, aliases, name, power_of_ten: 0, power_of_two: 0 }
 }
 
-const fn binary(symbol: &'static str, name: &'static str, power_of_two: i32) -> Prefix {
-    Prefix { symbol, aliases: &[], name, power_of_ten: 0, power_of_two }
+const fn decimal(symbols: &'static [&'static str], name: &'static str, power_of_ten: i32) -> Prefix {
+    Prefix { power_of_ten, ..prefix(symbols, name) }
+}
+
+const fn binary(symbols: &'static [&'static str], name: &'static str, power_of_two: i32) -> Prefix {
+    Prefix { power_of_two, ..prefix(symbols, name) }
 }
 
 /// Every prefix.
 pub const PREFIXES: &[Prefix] = &[
-    prefix("Q", "quetta", 30),
-    prefix("R", "ronna", 27),
-    prefix("Y", "yotta", 24),
-    prefix("Z", "zetta", 21),
-    prefix("E", "exa", 18),
-    prefix("P", "peta", 15),
-    prefix("T", "tera", 12),
-    prefix("G", "giga", 9),
-    prefix("M", "mega", 6),
-    prefix("k", "kilo", 3),
-    prefix("h", "hecto", 2),
-    prefix("da", "deca", 1),
-    prefix("d", "deci", -1),
-    prefix("c", "centi", -2),
-    prefix("m", "milli", -3),
+    decimal(&["Q"], "quetta", 30),
+    decimal(&["R"], "ronna", 27),
+    decimal(&["Y"], "yotta", 24),
+    decimal(&["Z"], "zetta", 21),
+    decimal(&["E"], "exa", 18),
+    decimal(&["P"], "peta", 15),
+    decimal(&["T"], "tera", 12),
+    decimal(&["G"], "giga", 9),
+    decimal(&["M"], "mega", 6),
+    decimal(&["k"], "kilo", 3),
+    decimal(&["h"], "hecto", 2),
+    decimal(&["da"], "deca", 1),
+    decimal(&["d"], "deci", -1),
+    decimal(&["c"], "centi", -2),
+    decimal(&["m"], "milli", -3),
     // The micro sign, the Greek letter, and what can be typed.
-    Prefix { symbol: "µ", aliases: &["μ", "u"], name: "micro", power_of_ten: -6, power_of_two: 0 },
-    prefix("n", "nano", -9),
-    prefix("p", "pico", -12),
-    prefix("f", "femto", -15),
-    prefix("a", "atto", -18),
-    prefix("z", "zepto", -21),
-    prefix("y", "yocto", -24),
-    prefix("r", "ronto", -27),
-    prefix("q", "quecto", -30),
-    binary("Ki", "kibi", 10),
-    binary("Mi", "mebi", 20),
-    binary("Gi", "gibi", 30),
-    binary("Ti", "tebi", 40),
-    binary("Pi", "pebi", 50),
-    binary("Ei", "exbi", 60),
+    decimal(&["µ", "μ", "u"], "micro", -6),
+    decimal(&["n"], "nano", -9),
+    decimal(&["p"], "pico", -12),
+    decimal(&["f"], "femto", -15),
+    decimal(&["a"], "atto", -18),
+    decimal(&["z"], "zepto", -21),
+    decimal(&["y"], "yocto", -24),
+    decimal(&["r"], "ronto", -27),
+    decimal(&["q"], "quecto", -30),
+    binary(&["Ki"], "kibi", 10),
+    binary(&["Mi"], "mebi", 20),
+    binary(&["Gi"], "gibi", 30),
+    binary(&["Ti"], "tebi", 40),
+    binary(&["Pi"], "pebi", 50),
+    binary(&["Ei"], "exbi", 60),
 ];
 
 /// Gains are held as the logarithm to base e of a ratio of amplitudes, and a power goes as
