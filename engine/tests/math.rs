@@ -56,6 +56,13 @@ fn layouts() {
         ("2 (1/3) km", "2({1|3}) km"),
         ("1/2 m", "{1|2} m"),
         ("1/2 m/s", "{1|2} m/s"),
+        ("1/2°", "1/2°"),
+        ("1 / 2m", "{1|2 m}"),
+        ("x / 2m", "{x|2 m}"),
+        ("x/2 m", "x/2 m"),
+        ("1/2 %", "{1|2}%"),
+        ("1/2m", "1/2m"),
+        ("x / 2°", "{x|2°}"),
         ("10 m / 2 s", "{10 m|2 s}"),
         ("1/2 m / 3 s", "{{1|2} m|3 s}"),
         // This depends on what is stored.
@@ -105,7 +112,7 @@ fn layouts() {
 fn layouts_mean_what_the_text_does() {
     let none = Vars::new();
     for text in [
-        "1/2 + 2√2", "pi 2 e 3", "(1 + 2)3^2", "sqrt(4) 3 1/2 + 3! 2", "|2 - 5| 3/7", "3² 2", "2 1/3 - 1 1/2", "3 * 1 2/3 / 4", "33 1/3%", "-1 2/3 m", "-2^2/3*5/7", "2/3/5", "1/2pi", "2^3^2/7", "-(1 - 3)^2/5", "10 km / 2 m/s", "1/2 m", "(1/3) km", "1/2 m / 3 s", "60 km * 2 / 5 h", "6/s/2 m", "(10 m) / 2 s", "|10 m| / 2 s", "sin(30°)/2 m", "asin(1)/2 s", "50%/2 m", "pi/2/3 m", "2 * 3/4 m", "1/(2 s) m", "10/s/s", "10/s/s to /s/s", "6/s*m", "6/kg K", "6/m/s to /m/s",
+        "1/2 + 2√2", "pi 2 e 3", "(1 + 2)3^2", "sqrt(4) 3 1/2 + 3! 2", "|2 - 5| 3/7", "3² 2", "2 1/3 - 1 1/2", "3 * 1 2/3 / 4", "33 1/3%", "-1 2/3 m", "-2^2/3*5/7", "2/3/5", "1/2pi", "2^3^2/7", "-(1 - 3)^2/5", "10 km / 2 m/s", "1/2 m", "(1/3) km", "1/2 m / 3 s", "60 km * 2 / 5 h", "6/s/2 m", "(10 m) / 2 s", "|10 m| / 2 s", "sin(30°)/2 m", "asin(1)/2 s", "50%/2 m", "pi/2/3 m", "2 * 3/4 m", "1/(2 s) m", "10/s/s", "1 / 2°", "360 / 2°/s", "1/2 deg", "1 / 2m/s", "1/2 / 3m", "1/2 %", "1 / 2%", "1/2 °", "1 / sqrt(4)m", "10m/2s", "2 / 4 * 1/2 m", "sin(30°) / 2m", "asin(1)/2 m", "10/s/s to /s/s", "6/s*m", "6/kg K", "6/m/s to /m/s",
         "5 kg m/s^2 * 3 s", "7 mod 4 / 3", "3!^2/5", "sqrt(2)^3/cbrt(5)", "root(5, 7) sin(1)^2/ln(3)", "|1/3 - 2| pi/2",
         "asin(1/3) to deg", "cos(pi/7) + cos(3pi/7)", "20% * 5", "(1/3) °C", "2 W to dBm", "59 mV/ΔpH * (pH 7 - pH 4)",
         "7 semitone to frequency_ratio", "3 J/(kg K)", "sqrt(5 m)", "1e-9 m", "2^-3 + 5^(1/3)", "e^(-1/2)/(1 + e)",
@@ -128,6 +135,8 @@ fn layouts_mean_what_the_text_does() {
 
 #[test]
 fn deep_nesting_is_left_as_text() {
+    let nested = "1 / (".repeat(30) + "1" + &")m".repeat(30);
+    assert_ne!(Math::read(&nested), Math::Text(nested.clone()));
     for text in ["(".repeat(5_000) + "1" + &")".repeat(5_000), "√".repeat(5_000) + "2", "2^".repeat(5_000) + "2"] {
         assert_eq!(Math::read(&text), Math::Text(text.clone()));
     }

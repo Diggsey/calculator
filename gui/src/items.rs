@@ -197,6 +197,11 @@ fn is_unit(key: &str) -> bool {
     key.starts_with(' ') && !key.ends_with(' ')
 }
 
+/// Dividing by a unit, and not only a division sign.
+pub fn is_per(key: &str) -> bool {
+    key.len() > 1 && key.starts_with('/')
+}
+
 /// Where the units that something is divided by start, as in 60/s or 5 J/(kg K).
 fn divisors(chars: &[char]) -> usize {
     let is_unit = |text: &[char]| {
@@ -239,7 +244,7 @@ pub fn multiply(before: &str, key: &str, implied: bool) -> Option<String> {
         return Some(format!("{rest}{}{divisors}", typed(rest, key, "")));
     }
     // After a division it might only multiply what that is by, as in 10 m / 2. In 1/2 it
-    // multiplies all of it.
+    // multiplies all of it, if that is written without spaces.
     let mut depth = 0;
     let term = chars[..start].iter().rev().take_while(|c| {
         depth += (**c == ')') as i32 - (**c == '(') as i32;
@@ -253,7 +258,8 @@ pub fn multiply(before: &str, key: &str, implied: bool) -> Option<String> {
     });
     let plain = term.split(|c: char| !in_name(c)).filter(|w| w.starts_with(char::is_alphabetic));
     let plain = plain.into_iter().all(|w| CONSTANTS.iter().any(|c| c.name == w));
-    if divided && !plain || term.contains(" mod ") {
+    let loose = term.contains(" /") || term.contains("/ ");
+    if divided && (!plain || loose) || term.contains(" mod ") {
         return Some(format!("{} *{key}", before.trim_end()));
     }
     Some(format!("{value}{}{divisors}", typed(&value, key, "")))
@@ -264,11 +270,11 @@ pub fn typed(before: &str, key: &str, after: &str) -> String {
     let left = end(before);
     let digit = key.len() == 1 && (key == "." || key.starts_with(|c: char| c.is_ascii_digit()));
     // The space before a unit is only wanted after a number or the like.
-    let key = if is_unit(key) && (before.is_empty() || before.ends_with([' ', '('])) { key.trim_start() } else { key };
+    let key = if is_unit(key) && (before.is_empty() || before.ends_with([' ', '(', '/'])) { key.trim_start() } else { key };
     // Dividing by a unit needs something to divide.
     let key = match before.trim_end().chars().last() {
         Some(c) if !"+-−*×·/÷^(,=".contains(c) => key.to_string(),
-        _ if key.starts_with('/') => format!("1{key}"),
+        _ if is_per(key) => format!("1{key}"),
         _ => key.to_string(),
     };
     let key = match (key.as_str(), &left) {
@@ -316,7 +322,7 @@ pub fn wrap(before: &str, selected: &str, key: &str, after: &str) -> Option<(Str
         "(" => ("(".into(), ")".into()),
         "²" | "³" | "⁻¹" | "!" | "^□" | "%" => bracket("", key),
         "10^□" => bracket("10^", ""),
-        _ if is_unit(key) || key.starts_with('/') || key == "°" => bracket("", key),
+        _ if is_unit(key) || is_per(key) || key == "°" => bracket("", key),
         _ => key.split_once(BLANK).map(|(left, right)| (left.into(), right.into()))?,
     };
     let apart = if end(before) == End::Number && left.starts_with(|c: char| c.is_ascii_digit()) { " * " } else { between(before, &left) };
@@ -352,6 +358,9 @@ mod tests {
             (&["6", "0", " km", "/h"], "60 km/h"),
             (&["6", " m", "/s", "/s"], "6 m/s/s"),
             (&["/h"], "1/h"),
+            (&["6", "0", " km", "/", " h"], "60 km/h"),
+            (&["1", "/", "2", " m"], "1/2 m"),
+            (&["ans", "/", "2"], "ans/2"),
             (&["2", " + ", "/(m/s)"], "2 + 1/(m/s)"),
             (&["ans", "/h"], "ans/h"),
             (&["2", " m", "²", " + ", "1"], "2 m² + 1"),
@@ -439,6 +448,7 @@ mod tests {
             ("1/2/s", " m", "1/2 m/s"),
             ("10 kg/2/s", " m", "10 kg/2/s * m"),
             ("pi/2/s", " m", "pi/2 m/s"),
+            ("1 / 2/s", " m", "1 / 2/s * m"),
             ("1/3 + 2/s", " m", "1/3 + 2 m/s"),
             ("(1/2)/s", " m", "(1/2) m/s"),
         ] {

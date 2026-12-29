@@ -45,16 +45,23 @@ fn raised_digit(c: char) -> Option<char> {
     "⁰¹²³⁴⁵⁶⁷⁸⁹".chars().position(|d| d == c).and_then(|i| char::from_digit(i as u32, 10))
 }
 
-fn tokens(text: &str) -> Option<Vec<Token>> {
+/// The tokens, and whether there is a space before each one.
+fn tokens(text: &str) -> Option<(Vec<Token>, Vec<bool>)> {
     let chars: Vec<char> = text.chars().collect();
     let digit = |i: usize| chars.get(i).is_some_and(char::is_ascii_digit);
     let is = |i: usize, c: char| chars.get(i) == Some(&c);
     let mut out = vec![];
+    let mut spaced = vec![];
+    let mut space = false;
     let mut i = 0;
     while i < chars.len() {
+        if out.len() > spaced.len() {
+            spaced.push(std::mem::take(&mut space));
+        }
         let (c, from) = (chars[i], i);
         let since = |i: usize| chars[from..i].iter().collect::<String>();
         if c.is_whitespace() {
+            space = true;
             i += 1;
         } else if digit(i) || (c == '.' && digit(i + 1)) {
             while digit(i) {
@@ -108,7 +115,8 @@ fn tokens(text: &str) -> Option<Vec<Token>> {
             i += 1;
         }
     }
-    Some(out)
+    spaced.resize(out.len(), space);
+    Some((out, spaced))
 }
 
 fn text(s: &str) -> Math {
@@ -131,7 +139,8 @@ impl Math {
     /// back as it was.
     pub fn read(from: &str) -> Math {
         let read = || {
-            let mut r = Reader { tokens: tokens(from)?, at: 0, depth: 0, in_bars: false, in_exponent: false };
+            let (tokens, spaced) = tokens(from)?;
+            let mut r = Reader { tokens, spaced, at: 0, depth: 0, in_bars: false, in_exponent: false };
             let math = r.line()?;
             (r.at == r.tokens.len()).then_some(math)
         };
@@ -150,6 +159,7 @@ impl Math {
 /// Follows `Parser` a step at a time. `None` is for anything it wouldn't accept.
 struct Reader {
     tokens: Vec<Token>,
+    spaced: Vec<bool>,
     at: usize,
     depth: usize,
     in_bars: bool,
@@ -251,7 +261,12 @@ impl Reader {
         let start = self.at;
         let sign = self.signs();
         let mut parts = vec![self.power(true, false)?];
+        // Whether every division since the last × is written without spaces.
+        let mut close = true;
         loop {
+            if matches!(self.next(), Some(Token::Op('*' | '×' | '·'))) {
+                close = true;
+            }
             if self.eat('*') {
                 parts.extend([text(" × "), self.unary()?]);
             } else if self.eat('×') {
@@ -262,18 +277,35 @@ impl Reader {
                 let measured = self.measured(start);
                 let from = self.at;
                 let mut bottom = self.signed(measured != Measured::Yes)?;
-                let suffix = if measured == Measured::Yes { None } else { self.suffix() };
-                if suffix.is_some() && measured == Measured::Maybe {
+                let tight = !self.is_spaced(from - 1) && !self.is_spaced(from);
+                close &= tight;
+                let attached = !self.is_spaced(self.at);
+                let mut suffix = if measured == Measured::Yes {
+                    None
+                } else if self.eat('%') {
+                    Some(text("%"))
+                } else {
+                    self.suffix()
+                };
+                if attached && !tight {
+                    // It goes with the number below the line.
+                    if let Some(unit) = suffix.take() {
+                        bottom = row(vec![bottom, unit]);
+                    }
+                } else if measured == Measured::Maybe
+                    && let Some(unit) = suffix
+                {
                     // It isn't known whether the unit would go below the line.
-                    self.at = from;
-                    bottom = self.unary()?;
-                    parts.extend([text(" / "), bottom]);
+                    parts.extend([text(if tight { "/" } else { " / " }), bottom, unit]);
                     continue;
+                } else if suffix.is_some() && (attached || !close) {
+                    return None;
                 }
                 let top = row(parts).bare();
                 parts = vec![Math::Fraction(Box::new(top), Box::new(bottom.bare()))];
                 parts.extend(suffix);
             } else if self.eat_name("mod") {
+                close = true;
                 parts.extend([text(" mod "), self.unary()?]);
             } else if matches!(self.next(), Some(Token::Name(name)) if name != "to")
                 || matches!(self.next(), Some(Token::Op('(' | '√')))
@@ -291,6 +323,10 @@ impl Reader {
             }
         }
         Some(row(sign.into_iter().chain(parts).collect()))
+    }
+
+    fn is_spaced(&self, at: usize) -> bool {
+        self.spaced.get(at).is_some_and(|s| *s)
     }
 
     fn measured(&self, start: usize) -> Measured {
@@ -363,7 +399,7 @@ impl Reader {
     /// `first` is whether nothing is multiplied by this from the left.
     fn power(&mut self, first: bool, bare: bool) -> Option<Math> {
         self.deeper()?;
-        let mut x = self.postfix()?;
+        let mut x = self.postfix(bare)?;
         if self.eat('^') {
             x = Math::Power(Box::new(x), Box::new(self.exponent()?));
         }
@@ -389,12 +425,12 @@ impl Reader {
         Some(x.bare())
     }
 
-    fn postfix(&mut self) -> Option<Math> {
+    fn postfix(&mut self, bare: bool) -> Option<Math> {
         let mut x = self.atom()?;
         loop {
             if self.eat('!') {
                 x = row(vec![x, text("!")]);
-            } else if self.eat('%') {
+            } else if !bare && self.eat('%') {
                 x = row(vec![x, text("%")]);
             } else if let Some(Token::Raised(n)) = self.next().cloned() {
                 self.at += 1;
@@ -420,7 +456,7 @@ impl Reader {
             }
             Token::Op('√') => {
                 self.deeper()?;
-                let x = self.postfix()?.bare();
+                let x = self.postfix(false)?.bare();
                 self.depth -= 1;
                 Some(Math::Root(None, Box::new(x)))
             }

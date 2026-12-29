@@ -8,6 +8,7 @@ Tab cycles through different ways of writing the same result.
     cargo run --release -p calc-gui              # window
 
 Numbers can have units, as in `60 mph * 30 min to km`, `20 °C to °F` or `30 dBm to W`.
+Spaces show what a unit applies to: `1/2 m` is half a metre and `1 / 2m` is 1/(2 m).
 
 Type `help` at the prompt for keys and functions. The window has the same keys, and lists
 the functions and units under Reference. Its Simple and Advanced modes differ only in what

@@ -659,11 +659,34 @@ fn division_goes_before_a_unit() {
         ("sqrt(4 m^2) / 2 s", "1 m/s"),
         ("6/s/2 m", "3/(s m)"),
         ("1/(2 m)", "0.5 /m"),
+        // Whichever is written closer goes first.
+        ("1 / 2m", "1/(2 m)"),
+        ("1 / 2m/s", "1/(2 m/s)"),
+        ("6 / 2/3 * 1 m", "1 m"),
+        ("1/2 / 3m", "1/(6 m)"),
+        ("2 / 4 * 1/2 m", "(1/4) m"),
+        ("1 / sqrt(4)m", "1/(2 m)"),
+        ("1/2 %", "(1/2)%"),
+        ("1 / 2%", "1/(2%)"),
+        ("1/2 °", "(1/2)°"),
+        ("1 / 2°", "1/(2°)"),
+        ("10 m/2 s", "5 m/s"),
+        ("10m/2s", "5 m/s"),
+        ("1 / 2 pi", "pi/2"),
+        ("360 / 2°/s", "360/(2 °/s)"),
+        ("100/5 %", "20%"),
+        ("100 / 5%", "2000"),
+        ("1/2 deg", "(1/2)°"),
+        ("1/2 °C - 0 °C", "0.5 Δ°C"),
     ] {
         check(text, same, "1");
     }
+    for text in ["1/2°", "1/2%", "100/5%", "1/2°/s", "1/2m", "1 / 2 m", "1 /2 m", "1/ 2 m", "1/2/3m", "1 / 2/3 m", "1 / 2 %", "1/2°C", "3 + 1 / 2 m", "1/2km/h", "1 / x s", "x/2s"] {
+        let e = evaluate(text, &vars("3")).err().unwrap_or_else(|| panic!("{text} was accepted")).to_string();
+        assert!(e.starts_with("it isn't clear what "), "{text}: {e}");
+    }
     // A stored value counts as what it is.
     check("x / 10 s", "10 m/s", "100 m");
-    check("x / 10 s", "10 s", "100");
+    check("x/10 s", "10 s", "100");
     assert_eq!(evaluate("1/2 °C to K", &Vars::new()).unwrap().simplest(), "273.65 K");
 }

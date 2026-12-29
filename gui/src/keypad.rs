@@ -76,7 +76,7 @@ impl Key {
 }
 
 const SIMPLE: &[&[Key]] = &[
-    &[c("AC", Press::Clear), c("Del", Press::Delete), op("%", "%"), op("÷", " / ")],
+    &[c("AC", Press::Clear), c("Del", Press::Delete), op("%", "%"), op("÷", "/")],
     &[n("7"), n("8"), n("9"), op("×", " * ")],
     &[n("4"), n("5"), n("6"), op("−", " - ")],
     &[n("1"), n("2"), n("3"), op("+", " + ")],
@@ -129,7 +129,7 @@ const SCIENTIFIC: &[&[Key]] = &[
 
 const NUMBERS: &[&[Key]] = &[
     &[n("7"), n("8"), n("9"), c("Del", Press::Delete), c("AC", Press::Clear)],
-    &[n("4"), n("5"), n("6"), op("×", " * "), op("÷", " / ")],
+    &[n("4"), n("5"), n("6"), op("×", " * "), op("÷", "/")],
     &[n("1"), n("2"), n("3"), op("+", " + "), op("−", " - ")],
     &[n("0"), n("."), op("×10^n", EXPONENT), op("Ans", "ans"), ENTER],
 ];

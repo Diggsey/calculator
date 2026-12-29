@@ -38,14 +38,21 @@ fn raised_digit(c: char) -> Option<i64> {
     "⁰¹²³⁴⁵⁶⁷⁸⁹".chars().position(|d| d == c).map(|i| i as i64)
 }
 
-fn tokens(text: &str) -> Result<Vec<Token>, Error> {
+/// The tokens, and whether there is a space before each one.
+fn tokens(text: &str) -> Result<(Vec<Token>, Vec<bool>), Error> {
     let chars: Vec<char> = text.chars().collect();
     let digit = |i: usize| chars.get(i).is_some_and(|c| c.is_ascii_digit());
     let mut out = vec![];
+    let mut spaced = vec![];
+    let mut space = false;
     let mut i = 0;
     while i < chars.len() {
+        if out.len() > spaced.len() {
+            spaced.push(std::mem::take(&mut space));
+        }
         let c = chars[i];
         if c.is_whitespace() {
+            space = true;
             i += 1;
         } else if digit(i) || (c == '.' && digit(i + 1)) {
             let mut digits = String::new();
@@ -127,11 +134,14 @@ fn tokens(text: &str) -> Result<Vec<Token>, Error> {
             i += 1;
         }
     }
-    Ok(out)
+    spaced.resize(out.len(), space);
+    Ok((out, spaced))
 }
 
 struct Parser<'a> {
     tokens: Vec<Token>,
+    /// Whether there is a space before each token.
+    spaced: Vec<bool>,
     at: usize,
     depth: usize,
     /// Whether the next `|` closes a pair rather than opening one.
@@ -144,7 +154,8 @@ struct Parser<'a> {
 /// Reads a unit as it is displayed. Nothing at all is the unit of a plain number.
 pub(crate) fn unit(text: &str) -> Result<Unit, Error> {
     let vars = Vars::new();
-    let mut p = Parser { tokens: tokens(text)?, at: 0, depth: 0, in_bars: false, in_exponent: false, vars: &vars };
+    let (tokens, spaced) = tokens(text)?;
+    let mut p = Parser { tokens, spaced, at: 0, depth: 0, in_bars: false, in_exponent: false, vars: &vars };
     if p.tokens.is_empty() {
         return Ok(Unit::none());
     }
@@ -155,7 +166,8 @@ pub(crate) fn unit(text: &str) -> Result<Unit, Error> {
 }
 
 pub fn parse(text: &str, vars: &Vars) -> Result<Quantity, Error> {
-    let mut p = Parser { tokens: tokens(text)?, at: 0, depth: 0, in_bars: false, in_exponent: false, vars };
+    let (tokens, spaced) = tokens(text)?;
+    let mut p = Parser { tokens, spaced, at: 0, depth: 0, in_bars: false, in_exponent: false, vars };
     if p.tokens.is_empty() {
         return error("nothing to calculate");
     }
@@ -330,25 +342,52 @@ impl Parser<'_> {
     fn product(&mut self) -> Result<Quantity, Error> {
         let start = self.at;
         let mut factors = vec![self.unary()?];
-        // Where those after the last × start.
+        // Where those after the last × start, and whether every division since is written
+        // without spaces.
         let mut run = 0;
+        let mut close = true;
         loop {
             if self.eat('*') {
                 run = factors.len();
+                close = true;
                 factors.push(self.unary()?);
             } else if self.eat('/') {
-                // 1/2 m is half a metre, but 10 m / 2 s is 5 m/s: once there has been a unit,
-                // the next one goes with the number beside it.
+                // Once there has been a unit, the next one goes with the number beside it, so
+                // 10 m / 2 s is 5 m/s. Before that it goes by which is written closer: 1/2 m
+                // is half a metre, and 1 / 2m is 1/(2 m).
                 let first = factors.iter().all(|x| x.unit.is_none()) && !self.has_unit(start);
-                factors.push(self.signed(first)?.inverse()?);
-                if first && let Some(unit) = self.unit()? {
+                let tight = !self.is_spaced(self.at - 1) && !self.is_spaced(self.at);
+                close &= tight;
+                let divisor = self.signed(first)?;
+                let attached = !self.is_spaced(self.at);
+                let unit = if !first {
+                    None
+                } else if self.eat('%') {
+                    Some(self.percent()?)
+                } else {
+                    self.unit()?
+                };
+                let Some(unit) = unit else {
+                    factors.push(divisor.inverse()?);
+                    continue;
+                };
+                let unit = unit.check()?;
+                if attached && !tight {
+                    factors.push(divisor.measured_in(unit)?.inverse()?);
+                } else if !attached && close {
+                    factors.push(divisor.inverse()?);
                     let quotient = Quantity::product(factors.split_off(run))?;
-                    factors.push(quotient.measured_in(unit.check()?)?);
+                    factors.push(quotient.measured_in(unit)?);
+                } else {
+                    return error(format!(
+                        "it isn't clear what {unit} applies to: write 1/2 {unit} for (1/2) {unit}, or 1 / 2{unit} for 1/(2 {unit})"
+                    ));
                 }
             } else if self.tokens.get(self.at) == Some(&Token::Name("mod".into())) {
                 self.at += 1;
                 let left = Quantity::product(std::mem::take(&mut factors))?;
                 run = 0;
+                close = true;
                 factors.push(left.remainder(self.unary()?)?);
             } else if matches!(
                 self.tokens.get(self.at),
@@ -365,6 +404,10 @@ impl Parser<'_> {
             }
         }
         Quantity::product(factors)
+    }
+
+    fn is_spaced(&self, at: usize) -> bool {
+        self.spaced.get(at).is_some_and(|s| *s)
     }
 
     /// Whether a unit has been written since `start`, outside any brackets.
@@ -419,7 +462,7 @@ impl Parser<'_> {
     /// `negative` is whether there was a minus sign before this.
     fn power(&mut self, negative: bool, bare: bool) -> Result<Quantity, Error> {
         self.deeper()?;
-        let base = self.postfix()?;
+        let base = self.postfix(bare)?;
         let mut x = if self.eat('^') { base.power(&self.exponent()?)? } else { base };
         if negative {
             // Before the unit, as -5 °C is five below zero and not the opposite of 5 °C.
@@ -436,7 +479,7 @@ impl Parser<'_> {
     }
 
     /// A value with any `!`, `%` or raised power after it.
-    fn postfix(&mut self) -> Result<Quantity, Error> {
+    fn postfix(&mut self, bare: bool) -> Result<Quantity, Error> {
         let mut x = self.atom()?;
         loop {
             if self.eat('!') {
@@ -444,14 +487,8 @@ impl Parser<'_> {
                     return error("n!! has two meanings: write (n!)! for the factorial of a factorial");
                 }
                 x = functions::factorial(x.plain("factorials need a whole number")?)?.into();
-            } else if self.eat('%') {
-                // Someone writing 7 % (3) may well want a remainder.
-                let next = self.tokens.get(self.at);
-                let operator = matches!(next, Some(Token::Name(name)) if name == "to" || name == "mod");
-                if !operator && matches!(next, Some(Token::Name(_) | Token::Num(_) | Token::Op('(' | '√'))) {
-                    return error("% means percent, as in 20% * 50; for a remainder, write 7 mod 3");
-                }
-                x = x.measured_in(Unit::named("%").expect("% is in the table"))?;
+            } else if !bare && self.eat('%') {
+                x = x.measured_in(self.percent()?)?;
             } else if let Some(Token::Raised(n)) = self.tokens.get(self.at) {
                 x = x.power(&Expr::int(*n).into())?;
                 self.at += 1;
@@ -459,6 +496,17 @@ impl Parser<'_> {
                 return Ok(x);
             }
         }
+    }
+
+    /// The unit for a % that has just been read.
+    fn percent(&self) -> Result<Unit, Error> {
+        // Someone writing 7 % (3) may well want a remainder.
+        let next = self.tokens.get(self.at);
+        let operator = matches!(next, Some(Token::Name(name)) if name == "to" || name == "mod");
+        if !operator && matches!(next, Some(Token::Name(_) | Token::Num(_) | Token::Op('(' | '√'))) {
+            return error("% means percent, as in 20% * 50; for a remainder, write 7 mod 3");
+        }
+        Ok(Unit::named("%").expect("% is in the table"))
     }
 
     fn atom(&mut self) -> Result<Quantity, Error> {
@@ -480,7 +528,7 @@ impl Parser<'_> {
             }
             Token::Op('√') => {
                 self.deeper()?;
-                let x = self.postfix()?;
+                let x = self.postfix(false)?;
                 self.depth -= 1;
                 x.power(&Expr::Num(ratio(1, 2)).into())
             }

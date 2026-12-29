@@ -402,7 +402,7 @@ impl App {
             self.put_cursor(ctx, state, before.chars().count(), false);
             return;
         }
-        let dividing = text.starts_with('/');
+        let dividing = items::is_per(text);
         let text = items::typed(&before, text, &after);
         let implied = dividing && (implied || text.trim_start().starts_with("1/"));
         self.input = format!("{before}{text}{after}");
@@ -1449,7 +1449,7 @@ mod tests {
         unit(&mut s, "km");
         click(&mut s, "÷");
         unit(&mut s, "hour");
-        assert_eq!(s.app.input, "60 km / h");
+        assert_eq!(s.app.input, "60 km/h");
         click(&mut s, "=");
         assert_eq!(s.last(), "60 km/h");
         ["1", "2"].iter().for_each(|key| click(&mut s, key));
@@ -1623,7 +1623,7 @@ mod tests {
         for mode in [Mode::Simple, Mode::Advanced] {
             let mut s = Screen::reopened(Saved { mode, ..Saved::default() }, &[]);
             ["1", "2", "Del", "÷", "3", "="].iter().for_each(|key| click(&mut s, key));
-            assert_eq!((s.app.entries[0].input.as_str(), s.last()), ("1 / 3", "1/3"));
+            assert_eq!((s.app.entries[0].input.as_str(), s.last()), ("1/3", "1/3"));
             click(&mut s, "decimal");
             assert_eq!(s.last(), "0.333333333333…");
             click(&mut s, "decimal");
