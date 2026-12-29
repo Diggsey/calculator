@@ -142,7 +142,7 @@ pub fn run() {
     let canvas: HtmlCanvasElement = canvas.dyn_into().expect("it is a canvas");
     wasm_bindgen_futures::spawn_local(async move {
         let create = |cc: &eframe::CreationContext| {
-            notice_clicks_away(cc.egui_ctx.clone());
+            notice_clicks(cc.egui_ctx.clone());
             App::new(&cc.egui_ctx, App::load(cc.storage), vec![])
         };
         let started = WebRunner::new().start(canvas, Default::default(), Box::new(move |cc| Ok(Box::new(create(cc))))).await;
@@ -159,23 +159,33 @@ pub fn run() {
 
 thread_local! {
     static CLICKED_AWAY: Cell<bool> = const { Cell::new(false) };
+    static EXAMPLES: RefCell<Vec<String>> = const { RefCell::new(vec![]) };
 }
 
 /// The calculator isn't told about clicks on the rest of the page, which should close menus.
-/// They shouldn't stop it from being typed into either.
-fn notice_clicks_away(ctx: Context) {
+/// They shouldn't stop it from being typed into either, unless they are on text to be copied.
+fn notice_clicks(ctx: Context) {
     let clicked = Closure::<dyn Fn(PageEvent)>::new(move |event: PageEvent| {
         let target = event.target().and_then(|t| t.dyn_into::<Element>().ok());
-        if target.is_some_and(|t| !t.matches("#calculator, #calculator + input").unwrap_or(false)) {
-            if event.type_() == "mousedown" {
-                event.prevent_default();
-            } else {
+        let Some(target) = target.filter(|t| !t.matches("#calculator, #calculator + input").unwrap_or(false)) else { return };
+        let inside = |selector| target.closest(selector).ok().flatten();
+        match event.type_().as_str() {
+            "mousedown" if inside("code").is_none() => event.prevent_default(),
+            "pointerdown" => {
                 CLICKED_AWAY.set(true);
                 ctx.request_repaint();
             }
+            "click" => {
+                if let Some(text) = inside("#more button").and_then(|b| b.text_content()) {
+                    EXAMPLES.with_borrow_mut(|e| e.push(text));
+                    show_calculator();
+                    ctx.request_repaint();
+                }
+            }
+            _ => {}
         }
     });
-    for event in ["pointerdown", "mousedown"] {
+    for event in ["pointerdown", "mousedown", "click"] {
         document().add_event_listener_with_callback(event, clicked.as_ref().unchecked_ref()).ok();
     }
     clicked.forget();
@@ -184,6 +194,22 @@ fn notice_clicks_away(ctx: Context) {
 /// Whether the page was clicked somewhere else since this was last asked.
 pub fn clicked_away() -> bool {
     CLICKED_AWAY.take()
+}
+
+/// The examples on the page that were clicked since this was last asked.
+pub fn examples() -> Vec<String> {
+    EXAMPLES.take()
+}
+
+/// Scrolls to it, and lets it be typed into.
+fn show_calculator() {
+    if let Some(case) = document().get_element_by_id("case") {
+        case.scroll_into_view_with_bool(false);
+    }
+    let input = document().query_selector("#calculator + input").ok().flatten();
+    if let Some(input) = input.and_then(|e| e.dyn_into::<HtmlElement>().ok()) {
+        input.focus().ok();
+    }
 }
 
 /// Makes the calculator this much wider than usual, if there is room.

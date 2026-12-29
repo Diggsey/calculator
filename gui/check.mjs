@@ -103,6 +103,8 @@ await send("Page.addScriptToEvaluateOnNewDocument", {
     window.fail = () => all.splice(0).forEach((worker) => worker.dispatchEvent(new ErrorEvent("error")));`,
 });
 await expect(await visit("x * 6", () => evaluate("fail()"), "x * 9"), "2/3", 'Ok("2")', 'Ok("3")');
+// Clicking an example works it out without losing what was being typed.
+await expect(await visit(() => evaluate(`document.querySelector("#more button").click()`), "1/9"), "cos(π/7)", 'Ok("0")', "1/9");
 // Without workers it says so, and keeps what is stored.
 await send("Page.addScriptToEvaluateOnNewDocument", { source: "delete window.Worker" });
 await expect(await visit("x + 5"), "be started here", "x\\t1/3");

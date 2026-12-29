@@ -100,6 +100,26 @@ fn expressions_to_start_with() {
     assert_eq!(results, ["0.75", "1", "68 °F"]);
 }
 
+/// The page says what each of its examples should give.
+#[test]
+fn examples_on_the_page() {
+    let page = include_str!("../../index.html");
+    let mut s = Screen::new(&[]);
+    s.write("1 + ");
+    let mut count = 0;
+    for example in page.split("<button data-gives=\"").skip(1) {
+        let (gives, rest) = example.split_once("\">").unwrap();
+        let (text, _) = rest.split_once("</button>").unwrap();
+        s.app.enter(text.into());
+        s.settle();
+        assert_eq!(s.last(), gives, "{text}");
+        count += 1;
+    }
+    assert_eq!(count, page.matches("<button").count());
+    // They leave what is being typed alone.
+    assert_eq!(s.app.editor.text, "1 + ");
+}
+
 /// Somewhere to save that isn't a file.
 #[derive(Default)]
 struct Memory(std::collections::HashMap<String, String>);

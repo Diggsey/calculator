@@ -113,6 +113,10 @@ pub fn clicked_away() -> bool {
     false
 }
 
+pub fn examples() -> Vec<String> {
+    vec![]
+}
+
 /// Moves the window left if its right side has gone off the screen.
 pub fn keep_on_screen(frame: &eframe::Frame) {
     let Some(window) = frame.winit_window() else { return };

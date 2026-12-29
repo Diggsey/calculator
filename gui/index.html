@@ -8,8 +8,30 @@
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%232563eb'/%3E%3Cpath d='M16 22h32v7H16zM16 36h32v7H16z' fill='%23fff'/%3E%3C/svg%3E">
   <link data-trunk rel="rust" data-bin="calc-gui" data-cargo-profile-release="web" data-wasm-opt="0">
   <style>
-    html, body { margin: 0; height: 100%; overflow: hidden; background: #242b40; }
-    #case { position: relative; width: 100%; height: 100%; }
+    html, body { margin: 0; height: 100%; }
+    html { background: #242b40; --ink: #dcdfe8; --quiet: #a3aabf; --button: #343d59; --link: #cdb478; }
+    html, #more { scrollbar-width: thin; scrollbar-color: var(--quiet) transparent; }
+    /* Below the calculator is a strip that leads to the rest of the page. */
+    #case { position: relative; width: 100%; height: calc(100% - 36px); }
+    #down { display: block; box-sizing: border-box; height: 36px; padding-top: 9px; text-align: center; }
+    #down, #more { color: var(--ink); font: 14px/1.45 system-ui, sans-serif; }
+    #more { box-sizing: border-box; max-width: 540px; margin: 0 auto; padding: 8px 20px 32px; }
+    #more h2 { margin: 24px 0 4px; font-size: 20px; }
+    #more h3 { margin: 18px 0 4px; font-size: 14px; }
+    #more p { margin: 6px 0; }
+    #more ul { margin: 0; padding: 0; list-style: none; }
+    #more li { margin-bottom: 8px; color: var(--quiet); }
+    #more button, code { font: 13px/1.4 ui-monospace, Consolas, Menlo, monospace; overflow-wrap: anywhere; }
+    #more button {
+      display: block; padding: 5px 9px; border: 0; border-radius: 6px;
+      background: var(--button); color: var(--ink); text-align: left; cursor: pointer;
+    }
+    #more button:hover { filter: brightness(1.12); }
+    #more pre { margin: 6px 0; padding: 8px 10px; border-radius: 6px; background: var(--button); white-space: pre-wrap; }
+    #more pre code { user-select: all; }
+    #down, #more a { color: var(--link); }
+    /* On its side, a phone has no height to spare. */
+    @media (max-height: 480px) { #case { height: 100%; } }
     canvas { display: block; width: 100%; height: 100%; touch-action: none; }
     /* When the width changes, the old picture shows until the next is drawn. This keeps it from
        being stretched: it is too narrow after widening, and too wide after going back. */
@@ -19,17 +41,27 @@
 
     /* Where there is room it is a calculator on a desk, and otherwise it fills the screen. */
     @media (min-width: 600px) and (min-height: 560px) {
-      body { display: grid; align-items: center; background: radial-gradient(circle at 50% 30%, #e4e0d8, #bdb7ab); }
+      html {
+        --ink: #2b2a28; --quiet: #5b5852; --button: #f5f2ec; --link: #1f4f8f;
+        background: radial-gradient(circle at 50% 30%, #e4e0d8, #bdb7ab) fixed;
+      }
       #case {
         --width: 480px;
+        --strip: 36px;
+        /* What the column of examples takes from the left. */
+        --column: 0px;
         box-sizing: border-box;
         /* The program sets --extra to make room for its reference panel. That goes on the right,
            so that the keys stay where they are unless there is no room for it there. */
-        --usual: min(var(--width) + 28px, 100vw - 32px);
-        --actual: min(var(--width) + 28px + var(--extra, 0px), 100vw - 32px);
+        --room: calc(100vw - 32px - var(--column));
+        --usual: min(var(--width) + 28px, var(--room));
+        --actual: min(var(--width) + 28px + var(--extra, 0px), var(--room));
         width: var(--actual);
         margin-left: min((100vw - var(--usual)) / 2, 100vw - 16px - var(--actual));
-        height: min(948px, 100vh - 32px);
+        --height: min(948px, 100vh - 32px - var(--strip));
+        height: var(--height);
+        margin-top: calc((100vh - var(--strip) - var(--height)) / 2);
+        margin-bottom: calc((100vh - var(--strip) - var(--height)) / 2);
         padding: 14px;
         border-radius: 30px;
         background: linear-gradient(160deg, #3a4463, #242b40 22%, #242b40 72%, #171c2b);
@@ -43,8 +75,18 @@
     @media (min-width: 900px) and (min-height: 560px) and (max-height: 760px) {
       #case { --width: 780px; }
     }
+    /* With enough room, the rest of the page goes on the left. */
+    @media (min-width: 1280px) and (min-height: 761px), (min-width: 1580px) and (min-height: 560px) {
+      #case { --strip: 0px; --column: 376px; }
+      body { overflow: hidden; }
+      #down { display: none; }
+      #more { position: fixed; inset: 0 auto 0 0; width: 376px; overflow-y: auto; }
+    }
     @media (prefers-color-scheme: dark) and (min-width: 600px) and (min-height: 560px) {
-      body { background: radial-gradient(circle at 50% 30%, #4b4a48, #232221); }
+      html {
+        --ink: #e4e1da; --quiet: #aeaaa2; --button: #45433f; --link: #cdb478;
+        background: radial-gradient(circle at 50% 30%, #4b4a48, #232221) fixed;
+      }
     }
   </style>
 </head>
@@ -53,6 +95,56 @@
     <canvas id="calculator"></canvas>
     <p id="loading">Loading…</p>
   </div>
+  <a id="down" href="#more">Things to try, and how to install it ↓</a>
+  <aside id="more">
+    <h2>Things to try</h2>
+    <p>Click one to work it out. Tab changes how the answer is written.</p>
+    <h3>Is it zero?</h3>
+    <ul>
+      <li><button data-gives="0">cos(π/7) - cos(2π/7) + cos(3π/7) - 1/2</button> Exactly zero, but digits alone would never tell you.</li>
+      <li><button data-gives="division by zero">1/(√2 + √3 - √(5 + 2√6))</button> Python says 2,251,799,813,685,248.</li>
+      <li><button data-gives="1">sign(√(2.25 + 1e-60) - 1.5)</button> Very slightly above zero. Windows Calculator rounds it away.</li>
+      <li><button data-gives="1">10^100 + 1 - 10^100</button> The 1 doesn’t get lost.</li>
+      <li><button data-gives="1">floor(cbrt(2 + √5) + cbrt(2 - √5))</button> Any rounding at all could make this 0.</li>
+    </ul>
+    <h3>Simplifying</h3>
+    <ul>
+      <li><button data-gives="π">cbrt((π^3 - 3π + √((π^3 - 3π)^2 - 4))/2) + cbrt((π^3 - 3π - √((π^3 - 3π)^2 - 4))/2)</button> All of that is just π.</li>
+      <li><button data-gives="1 + √2">cbrt(7 + 5√2)</button></li>
+      <li><button data-gives="ln(9π)">2ln(3) + ln(π)</button></li>
+      <li><button data-gives="1/8">cos(20°) cos(40°) cos(80°)</button></li>
+      <li><button data-gives="(π/4) rad">4atan(1/5) - atan(1/239)</button> How π was calculated by hand for centuries.</li>
+      <li><button data-gives="π - 1">√((1 - π)^2)</button> Not 1 - π, which is negative.</li>
+    </ul>
+    <h3>Big numbers</h3>
+    <ul>
+      <li><button data-gives="93326215443944152681699238856266700490715968264381621468592963895217599993229915608941463976156518286253697920827223758251185210916864000000000000000000000000">100!</button> Every digit.</li>
+      <li><button data-gives="0">sin(10^15) + sin(10^15 + π)</button></li>
+      <li><button data-gives="100000000000000000000">tan(atan(10^20))</button></li>
+    </ul>
+    <h3>Units</h3>
+    <ul>
+      <li><button data-gives="48 876/3125 km">60 mph * 30 min to km</button> Press Tab for the decimal.</li>
+      <li><button data-gives="1 W">30 dBm to W</button></li>
+      <li><button data-gives="5 Δ°C">25 °C - 20 °C</button> A difference, not a temperature.</li>
+      <li><button data-gives="100π rad/s">50 turn/s to rad/s</button></li>
+    </ul>
+    <h3>Refusing to guess</h3>
+    <ul>
+      <li><button data-gives="it isn't clear what m applies to: write 1/2 m for (1/2) m, or 1 / 2m for 1/(2 m)">1/2m</button> Half a metre, or one over two metres?</li>
+      <li><button data-gives="can't add one temperature reading (°C) to another; add Δ°C, convert to K, or use mean">20 °C + 20 °C</button> Try the same sum in Fahrenheit.</li>
+      <li><button data-gives="n!! has two meanings: write (n!)! for the factorial of a factorial">3!!</button></li>
+      <li><button data-gives="can't determine whether part of this is exactly zero">1/(root((π^11/2 - 11π^9/2 + 22π^7 - 77π^5/2 + 55π^3/2 - 11π/2) + √((π^11/2 - 11π^9/2 + 22π^7 - 77π^5/2 + 55π^3/2 - 11π/2)^2 - 1), 11) + root((π^11/2 - 11π^9/2 + 22π^7 - 77π^5/2 + 55π^3/2 - 11π/2) - √((π^11/2 - 11π^9/2 + 22π^7 - 77π^5/2 + 55π^3/2 - 11π/2)^2 - 1), 11) - π)</button> It is zero, but the calculator can’t prove it.</li>
+    </ul>
+    <h2>Install it</h2>
+    <p>It runs on Windows, macOS and Linux. With <a href="https://rustup.rs">Rust</a> installed, this builds the window:</p>
+    <pre><code>cargo install --locked --git https://github.com/Diggsey/calculator calc-gui</code></pre>
+    <p>Start it with <code>calc-gui</code>. And this builds the command line:</p>
+    <pre><code>cargo install --locked --git https://github.com/Diggsey/calculator calc</code></pre>
+    <p>Start it with <code>calc</code>, or give it something to work out, as in <code>calc "sqrt(8) + 1/2"</code>.</p>
+    <p>On Windows, <code>calc</code> opens the calculator that comes with it. In PowerShell, use <code>~\.cargo\bin\calc</code> instead.</p>
+    <p><a href="https://github.com/Diggsey/calculator">Source and documentation</a></p>
+  </aside>
   <noscript>The calculator needs JavaScript.</noscript>
 </body>
 </html>

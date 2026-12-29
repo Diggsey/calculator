@@ -664,6 +664,8 @@ impl eframe::App for App {
         if platform::clicked_away() {
             input.events.extend(click_away());
         }
+        // Whatever is being typed stays there.
+        platform::examples().into_iter().for_each(|text| self.enter(text));
         self.events.extend(input.events.drain(..));
         input.events = take_events(&mut self.events);
         if !self.events.is_empty() {
