@@ -53,6 +53,7 @@ jobs:
       - uses: ./.github/actions/setup
       - run: rustup target add wasm32-unknown-unknown
       - run: cargo clippy -p calc-gui --target wasm32-unknown-unknown --locked -- -D warnings
+      - run: cargo test --workspace --locked
       - run: cargo install trunk --version 0.22.3 --locked
       - run: trunk build --release --locked
         working-directory: gui
@@ -69,8 +70,8 @@ jobs:
           path: gui/dist
 
   publish:
-    # Only what has passed everywhere goes on the site.
-    needs: [build, web]
+    # Not the other builds, as there can be a long wait for a Mac.
+    needs: web
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
