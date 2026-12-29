@@ -1,7 +1,8 @@
 //! The keys for each mode. A mode is only a choice of what to show: anything can still be
 //! typed, and means the same, in all of them.
 
-use crate::{theme, typeset};
+use crate::items::EXPONENT;
+use crate::{menu, theme, typeset};
 use eframe::egui::{Color32, CursorIcon, Id, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2};
 use engine::Math;
 use engine::functions::{CONSTANTS, FUNCTIONS};
@@ -19,16 +20,15 @@ pub enum Mode {
 /// What a key does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Press {
-    /// `|` is where the cursor goes, if not at the end.
+    /// Each `□` is something to fill in.
     Type(&'static str),
     Delete,
     Clear,
     Enter,
-    /// Stores the input, or the last answer, as x.
-    Store,
+    /// Offers something to choose from.
+    Menu(menu::Kind),
     /// Changes the answer between a decimal and its simplest form.
     Decimal,
-    NextUnit,
     MoreDigits,
 }
 
@@ -86,42 +86,42 @@ const SIMPLE: &[&[Key]] = &[
 #[rustfmt::skip]
 const SCIENTIFIC: &[&[Key]] = &[
     &[
-        f("x^(-1)", Type("^-1")).or("x!", Type("!")),
-        f("nCr", Type("nCr(|, )")).or("nPr", Type("nPr(|, )")),
+        f("x^(-1)", Type("⁻¹")).or("x!", Type("!")),
+        f("nCr", Type("nCr(□, □)")).or("nPr", Type("nPr(□, □)")),
         f("°", Type("°")).or("rad", Type(" rad")),
-        f("to", Type(" to ")),
-        f("unit", Press::NextUnit),
+        f("to", Press::Menu(menu::Kind::Convert)),
+        f("unit", Press::Menu(menu::Kind::Unit)).or("per unit", Press::Menu(menu::Kind::Per)),
         f(DECIMAL, Press::Decimal).or("digits", Press::MoreDigits),
     ],
     &[
-        f("√x", Type("sqrt(|)")).or("cbrt(x)", Type("cbrt(|)")),
-        f("x^2", Type("^2")).or("x^3", Type("^3")),
-        f("x^y", Type("^")).or("root(x, y)", Type("root(|, )")),
-        f("log10", Type("log10(|)")).or("log2", Type("log2(|)")),
-        f("ln", Type("ln(|)")).or("e^x", Type("exp(|)")),
-        f("log", Type("log(|, )")).or("10^x", Type("10^")),
+        f("√x", Type("sqrt(□)")).or("cbrt(x)", Type("cbrt(□)")),
+        f("x^2", Type("²")).or("x^3", Type("³")),
+        f("x^y", Type("^□")).or("root(x, y)", Type("root(□, □)")),
+        f("log10", Type("log10(□)")).or("log2", Type("log2(□)")),
+        f("ln", Type("ln(□)")).or("e^x", Type("exp(□)")),
+        f("log", Type("log(□, □)")).or("10^x", Type("10^□")),
     ],
     &[
-        f("sin", Type("sin(|)")).or("asin", Type("asin(|)")),
-        f("cos", Type("cos(|)")).or("acos", Type("acos(|)")),
-        f("tan", Type("tan(|)")).or("atan", Type("atan(|)")),
-        f("sinh", Type("sinh(|)")).or("asinh", Type("asinh(|)")),
-        f("cosh", Type("cosh(|)")).or("acosh", Type("acosh(|)")),
-        f("tanh", Type("tanh(|)")).or("atanh", Type("atanh(|)")),
+        f("sin", Type("sin(□)")).or("asin", Type("asin(□)")),
+        f("cos", Type("cos(□)")).or("acos", Type("acos(□)")),
+        f("tan", Type("tan(□)")).or("atan", Type("atan(□)")),
+        f("sinh", Type("sinh(□)")).or("asinh", Type("asinh(□)")),
+        f("cosh", Type("cosh(□)")).or("acosh", Type("acosh(□)")),
+        f("tanh", Type("tanh(□)")).or("atanh", Type("atanh(□)")),
     ],
     &[
-        f("|x|", Type("abs(|)")).or("sign", Type("sign(|)")),
-        f("floor", Type("floor(|)")).or("ceil", Type("ceil(|)")),
-        f("round", Type("round(|)")).or("trunc", Type("trunc(|)")),
-        f("gcd", Type("gcd(|, )")).or("lcm", Type("lcm(|, )")),
-        f("min", Type("min(|, )")).or("max", Type("max(|, )")),
+        f("|x|", Type("abs(□)")).or("sign", Type("sign(□)")),
+        f("floor", Type("floor(□)")).or("ceil", Type("ceil(□)")),
+        f("round", Type("round(□)")).or("trunc", Type("trunc(□)")),
+        f("gcd", Type("gcd(□, □)")).or("lcm", Type("lcm(□, □)")),
+        f("min", Type("min(□, □)")).or("max", Type("max(□, □)")),
         f("%", Type("%")).or("mod", Type(" mod ")),
     ],
     &[
-        f("x", Type("x")).or("x =", Press::Store),
+        f("x", Press::Menu(menu::Kind::Recall)).or("x =", Press::Menu(menu::Kind::Store)),
         f("(", Type("(")),
         f(")", Type(")")),
-        f(",", Type(", ")).or("mean", Type("mean(|, )")),
+        f(",", Type(", ")).or("mean", Type("mean(□, □)")),
         f("π", Type("π")).or("τ", Type("τ")),
         f("e", Type("e")).or("φ", Type("φ")),
     ],
@@ -131,21 +131,22 @@ const NUMBERS: &[&[Key]] = &[
     &[n("7"), n("8"), n("9"), c("Del", Press::Delete), c("AC", Press::Clear)],
     &[n("4"), n("5"), n("6"), op("×", " * "), op("÷", " / ")],
     &[n("1"), n("2"), n("3"), op("+", " + "), op("−", " - ")],
-    &[n("0"), n("."), op("×10^n", "e"), op("Ans", "ans"), ENTER],
+    &[n("0"), n("."), op("×10^n", EXPONENT), op("Ans", "ans"), ENTER],
 ];
 
 const GAP: f32 = 5.0;
 /// Room above a row for what is printed there.
 const ABOVE: f32 = 13.0;
 /// How much wider than tall the keys would ideally be. Those on a real calculator are about
-/// this shape, and a keypad with room to spare keeps it rather than stretching.
+/// this shape.
 const FUNCTION_SHAPE: f32 = 1.9;
 const NUMBER_SHAPE: f32 = 1.7;
-/// How much flatter they can be made to fill the width.
-const FLATTER: f32 = 1.15;
-/// The keypad is narrower than this only in a narrower window.
-const NARROW: f32 = 370.0;
-const WIDEST: f32 = 640.0;
+/// The functions go beside the numbers in a window at least this wide for its height, as long
+/// as there is room for keys that their labels fit on.
+const LANDSCAPE: f32 = 0.75;
+const LEAST_KEY: f32 = 44.0;
+/// The number keys can be narrower than usual to make that room.
+const NARROWER: f32 = 0.7;
 
 /// Keys that go together.
 struct Block {
@@ -203,6 +204,15 @@ impl Pad {
         }
     }
 
+    /// Widens the keys to use up a small gap at the sides.
+    fn fill(&mut self, width: f32) {
+        let spacing = self.size().x - self.blocks.iter().map(|b| b.key.x * b.columns as f32).sum::<f32>();
+        let wider = (width - spacing) / (self.size().x - spacing);
+        if wider < 1.15 {
+            self.blocks.iter_mut().for_each(|b| b.key.x *= wider);
+        }
+    }
+
     /// Finds the size for the keys, in a window as tall as `window`.
     fn new(mode: Mode, width: f32, window: f32) -> Pad {
         let blocks = || match mode {
@@ -216,24 +226,26 @@ impl Pad {
             pad.blocks.iter_mut().for_each(|b| b.fit_width(width, flatter));
             pad
         };
-        let beside = |height: f32| {
+        let beside = |height: f32, narrower: f32| {
             let mut pad = Pad { blocks: blocks(), beside: true };
+            pad.blocks.iter_mut().skip(1).for_each(|b| b.shape *= narrower);
             pad.blocks.iter_mut().for_each(|b| b.fit_height(height));
             pad
         };
         let steps = |from: f32, to: f32| (0..=100).map(move |i| from + (to - from) * i as f32 / 100.0);
         let fits = |pad: &Pad| pad.size().y <= tallest && pad.size().x <= width + 0.1;
-        let (most, least) = (width.min(WIDEST), width.min(NARROW));
-        let stacked = steps(1.0, FLATTER).map(|f| over(most, f)).find(fits);
-        let stacked = stacked.or_else(|| steps(most, least).map(|w| over(w, FLATTER)).find(fits));
-        // Side by side is only worth it if the labels still fit on the keys.
-        let level = steps(tallest, 200.0).map(beside).find(fits).filter(|p| p.blocks.len() > 1 && p.blocks[0].key.x >= 50.0);
-        match (stacked, level) {
-            (Some(a), Some(b)) => if a.blocks[0].key.x >= b.blocks[0].key.x { a } else { b },
-            (Some(pad), None) | (None, Some(pad)) => pad,
-            // There is no good way, so make them as flat as they have to be.
-            (None, None) => steps(FLATTER, 2.0).map(|f| over(least, f)).find(fits).unwrap_or_else(|| over(least, 2.0)),
+        if mode == Mode::Advanced && width >= window * LANDSCAPE {
+            // The biggest function keys that there is room for, and then number keys to match.
+            let height = steps(tallest, 150.0).find(|h| fits(&beside(*h, NARROWER)));
+            let pad = height.and_then(|h| steps(1.0, NARROWER).map(|n| beside(h, n)).find(fits));
+            if let Some(mut pad) = pad.filter(|p| p.blocks[0].key.x >= LEAST_KEY) {
+                pad.fill(width);
+                return pad;
+            }
         }
+        // Only as flat as they have to be, and no wider than the window is tall.
+        let width = width.min(window);
+        steps(1.0, 3.5).map(|f| over(width, f)).find(fits).unwrap_or_else(|| over(width, 3.5))
     }
 }
 
@@ -331,10 +343,8 @@ fn face(label: &str) -> Math {
 /// Explains a key that isn't obvious.
 fn about(press: Press) -> Option<String> {
     Some(match press {
-        Type("e") => "e, or ×10 to a power straight after a number".into(),
-        Type(" to ") => "convert to another unit, as in 60 mph to km/h".into(),
+        Type(EXPONENT) => "×10 to a power".into(),
         Type("ans") => "the last answer".into(),
-        Type("x") => "the value stored as x".into(),
         Type(text) => {
             let name = text.split('(').next().unwrap_or(text).trim();
             let function = FUNCTIONS.iter().find(|f| f.name == name).map(|f| format!("{}: {}", f.usage, f.about));
@@ -342,9 +352,12 @@ fn about(press: Press) -> Option<String> {
             return function.or_else(|| constant().map(|c| c.about.to_string()));
         }
         Press::Clear => "clear the input (Escape)".into(),
-        Press::Store => "store this as x".into(),
+        Press::Menu(menu::Kind::Convert) => "convert to another unit, as in 60 mph to km/h".into(),
+        Press::Menu(menu::Kind::Unit) => "add a unit, as in 5 km".into(),
+        Press::Menu(menu::Kind::Per) => "divide by a unit, as in 5 km/h".into(),
+        Press::Menu(menu::Kind::Recall) => "use a stored value".into(),
+        Press::Menu(menu::Kind::Store) => "store this as a name".into(),
         Press::Decimal => "change the answer to or from a decimal".into(),
-        Press::NextUnit => "show the answer in the next unit (Alt+U)".into(),
         Press::MoreDigits => "work out more digits (Alt+M)".into(),
         Press::Delete | Press::Enter => return None,
     })
@@ -362,6 +375,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn side_by_side_when_there_is_room() {
+        for (width, window, beside) in [
+            (464.0, 920.0, false),
+            (600.0, 1000.0, false),
+            (344.0, 620.0, false),
+            (680.0, 900.0, true),
+            (680.0, 620.0, true),
+            (900.0, 640.0, true),
+            (1600.0, 900.0, true),
+        ] {
+            let pad = Pad::new(Mode::Advanced, width, window);
+            assert_eq!(pad.beside, beside, "{width} by {window}: {:?}", pad.size());
+            assert!(!Pad::new(Mode::Simple, width, window).beside);
+        }
+    }
+
+    #[test]
     fn keys_keep_their_shape() {
         for mode in [Mode::Simple, Mode::Advanced] {
             for width in (340..2000).step_by(20) {
@@ -371,11 +401,13 @@ mod tests {
                     let size = pad.size();
                     let context = format!("{mode:?} in {width} by {window}: {size:?}");
                     assert!(size.x <= width + 0.2 && size.y <= window - 220.0, "{context}");
+                    // They reach both sides, unless the window is much wider than it is tall.
+                    assert!(pad.beside || size.x > width.min(window) - 1.0, "{context}");
                     for block in &pad.blocks {
                         let shape = block.key.x / block.key.y;
-                        // Only the smallest windows need them any flatter.
-                        let flattest = if window < 800.0 { 2.8 } else { 2.3 };
-                        assert!((1.5..flattest).contains(&shape), "{context}, {:?}", block.key);
+                        // Only short windows need them any flatter.
+                        let flattest = if window < 800.0 { 3.7 } else { 3.0 };
+                        assert!(mode == Mode::Simple || (1.15..flattest).contains(&shape), "{context}, {:?}", block.key);
                         assert!(block.key.y > 19.0, "{context}, {:?}", block.key);
                     }
                 }

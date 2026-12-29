@@ -4,7 +4,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod items;
 mod keypad;
+mod menu;
 mod theme;
 mod typeset;
 mod worker;

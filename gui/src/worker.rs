@@ -36,6 +36,8 @@ pub struct Preview {
     pub text: String,
     /// Its simplest form, or nothing if it isn't a finished expression.
     pub result: Option<String>,
+    /// The units it could be shown in, starting with the one it is in.
+    pub units: Vec<String>,
 }
 
 pub struct Worker {
@@ -44,6 +46,10 @@ pub struct Worker {
     /// On a thread of their own, so that a slow one doesn't hold up Enter.
     drafts: Sender<(Session, String)>,
     pub previews: Receiver<Preview>,
+    /// The names and values asked for by `list`.
+    pub values: Receiver<Vec<(String, String)>>,
+    listed: Sender<Vec<(String, String)>>,
+    wake: Box<dyn Fn() -> Box<dyn Fn() + Send>>,
 }
 
 fn spawn(name: &str, run: impl FnOnce() + Send + 'static) {
@@ -57,6 +63,7 @@ impl Worker {
         let (requests, incoming) = channel();
         let (outgoing, replies) = channel();
         let done = wake.clone();
+        let listing = wake.clone();
         spawn("calculator", move || {
             let mut session = Session::new(digits);
             for request in incoming {
@@ -86,13 +93,27 @@ impl Worker {
                 }
                 let (mut session, text) = draft;
                 let result = session.enter(&text).ok().map(|views| views[0].text.clone());
-                if outgoing.send(Preview { text, result }).is_err() {
+                let units = if result.is_some() { session.units() } else { vec![] };
+                if outgoing.send(Preview { text, result, units }).is_err() {
                     return;
                 }
                 wake();
             }
         });
-        Worker { requests, replies, drafts, previews }
+        let (listed, values) = channel();
+        let wake = Box::new(move || Box::new(listing.clone()) as Box<dyn Fn() + Send>);
+        Worker { requests, replies, drafts, previews, values, listed, wake }
+    }
+
+    /// Works out how to write each stored value.
+    pub fn list(&self, session: Session) {
+        let (listed, wake) = (self.listed.clone(), (self.wake)());
+        spawn("values", move || {
+            let value = |name: &str| Some((name.to_string(), session.value(name)?));
+            // The window may have closed by now.
+            let _ = listed.send(session.names().into_iter().filter_map(value).collect());
+            wake();
+        });
     }
 
     pub fn send(&self, request: Request) {

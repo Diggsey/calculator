@@ -25,6 +25,8 @@ written above it. It keeps its history and stored values when closed.
 - `engine/src/math.rs` reads a calculation or an answer as a layout of fractions, powers and
   roots, for a frontend to draw. `gui/src/typeset.rs` draws it.
 - `gui/src/keypad.rs` lists the keys in each mode.
+- `gui/src/items.rs` lets the input be edited an item at a time, such as `floor(`.
+- `gui/src/menu.rs` is what pops up from keys that need a unit or a name.
 - `gui/src/worker.rs` runs calculations off the thread that draws the window.
 - `engine/src/functions.rs` lists every function and constant, for the parser and for
   frontends to build help or buttons from.

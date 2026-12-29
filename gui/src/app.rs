@@ -1,6 +1,8 @@
 //! The window: past calculations, the answer and its other forms, and somewhere to type.
 
+use crate::items::{self, BLANK};
 use crate::keypad::{self, Mode, Press};
+use crate::menu::{self, Choice, Menu, Offer, Outcome};
 use crate::theme;
 use crate::typeset::{self, Style};
 use crate::worker::{Reply, Request, Worker};
@@ -194,6 +196,11 @@ pub struct App {
     /// What the current input would give, once that has been worked out.
     preview: Option<String>,
     previewed: String,
+    /// An input, and the units that it could be converted to.
+    convertible: Option<(String, Vec<String>)>,
+    menu: Option<Menu>,
+    /// The input, if it has a 1 that was only added to divide by a unit.
+    implied: Option<String>,
     /// Where Up and Down have got to in `entries`, and what was typed before.
     recalled: Option<(usize, String)>,
     mode: Mode,
@@ -205,6 +212,8 @@ pub struct App {
     search: String,
     /// What was copied, and when.
     copied: Option<(String, f64)>,
+    /// Both ends of the selection, as of the last frame.
+    cursor: Option<(usize, usize)>,
     /// The heights of the keys and of the input, when last drawn.
     heights: Vec2,
 }
@@ -249,6 +258,9 @@ impl App {
             input: String::new(),
             preview: None,
             previewed: String::new(),
+            convertible: None,
+            menu: None,
+            implied: None,
             recalled: None,
             mode: saved.mode,
             keypad: !saved.hide_keypad,
@@ -262,6 +274,7 @@ impl App {
             },
             search: String::new(),
             copied: None,
+            cursor: None,
             heights: Vec2::ZERO,
         };
         if !saved.values.is_empty() {
@@ -335,6 +348,12 @@ impl App {
         while let Ok(preview) = self.worker.previews.try_recv() {
             if preview.text == self.input {
                 self.preview = preview.result;
+                self.convertible = Some((preview.text, preview.units));
+            }
+        }
+        while let Ok(values) = self.worker.values.try_recv() {
+            if let Some(menu) = &mut self.menu {
+                menu.values = values;
             }
         }
         if self.previewed != self.input {
@@ -347,9 +366,9 @@ impl App {
         }
     }
 
-    /// Types something in place of whatever is selected.
+    /// Types something in place of whatever is selected, or around it for a function.
     fn insert(&mut self, ctx: &Context, text: &str) {
-        let mut state = TextEditState::load(ctx, input_id()).unwrap_or_default();
+        let state = TextEditState::load(ctx, input_id()).unwrap_or_default();
         let length = self.input.chars().count();
         let (from, to) = match state.cursor.char_range() {
             Some(range) => {
@@ -360,17 +379,51 @@ impl App {
         };
         let chars: Vec<char> = self.input.chars().collect();
         let (before, after) = (chars[..from].iter().collect::<String>(), chars[to..].iter().collect::<String>());
-        let (left, right) = text.split_once('|').unwrap_or((text, ""));
-        self.input = format!("{before}{left}{right}{after}");
-        let cursor = CCursor::new(from + left.chars().count());
-        state.cursor.set_char_range(Some(CCursorRange::one(cursor)));
+        let selected: String = chars[from..to].iter().collect();
+        if from < to
+            && let Some((left, right)) = items::wrap(&before, &selected, text, &after)
+            // A blank is replaced, except by something that goes after it, as in □².
+            && (selected.chars().ne([BLANK]) || left.trim().is_empty())
+        {
+            self.input = format!("{before}{left}{selected}{right}{after}");
+            let start = from + left.chars().count();
+            let mut inside = self.input.chars().skip(start).take(to - from + right.chars().count());
+            let end = start + to - from + right.chars().count();
+            let blank = inside.position(|c| c == BLANK).map(|i| start + i);
+            self.put_cursor(ctx, state, blank.unwrap_or(end), blank.is_some());
+            return;
+        }
+        // Whether there is a 1 only because something had to be divided.
+        let implied = self.implied.take().is_some_and(|input| input == self.input);
+        if from == to
+            && let Some(before) = items::multiply(&before, text, implied)
+        {
+            self.input = format!("{before}{after}");
+            self.put_cursor(ctx, state, before.chars().count(), false);
+            return;
+        }
+        let dividing = text.starts_with('/');
+        let text = items::typed(&before, text, &after);
+        let implied = dividing && (implied || text.trim_start().starts_with("1/"));
+        self.input = format!("{before}{text}{after}");
+        self.implied = implied.then(|| self.input.clone());
+        let blank = text.chars().position(|c| c == BLANK);
+        self.put_cursor(ctx, state, from + blank.unwrap_or(text.chars().count()), blank.is_some());
+    }
+
+    /// Puts the cursor somewhere, and selects the blank there if there is one.
+    fn put_cursor(&mut self, ctx: &Context, mut state: TextEditState, at: usize, blank: bool) {
+        let end = at + blank as usize;
+        self.cursor = Some((end, at));
+        state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(at), CCursor::new(end))));
         state.store(ctx, input_id());
+        self.recalled = None;
         ctx.memory_mut(|m| m.request_focus(input_id()));
     }
 
     /// Types a value, in brackets if it would otherwise mix with what is around it.
     fn insert_value(&mut self, ctx: &Context, value: &str) {
-        let whole = self.input.trim().is_empty() || value.chars().all(|c| c.is_ascii_digit() || c == '.');
+        let whole = self.input.trim().is_empty() || value.len() > 1 && value.chars().all(|c| c.is_ascii_digit() || c == '.');
         self.insert(ctx, &if whole { value.to_string() } else { format!("({value})") });
     }
 
@@ -386,6 +439,9 @@ impl App {
     }
 
     fn delete(&mut self, ctx: &Context) {
+        if self.delete_item(ctx, false) {
+            return;
+        }
         let mut state = TextEditState::load(ctx, input_id()).unwrap_or_default();
         if let Some(range) = state.cursor.char_range().filter(CCursorRange::is_empty) {
             let at = range.primary.index.0;
@@ -395,35 +451,248 @@ impl App {
         self.insert(ctx, "");
     }
 
+    /// Selects the next blank to fill in, or the one before. Returns whether there is one.
+    fn go_to_blank(&mut self, ctx: &Context, forwards: bool) -> bool {
+        let state = TextEditState::load(ctx, input_id()).unwrap_or_default();
+        let at = state.cursor.char_range().map_or(0, |r| r.as_sorted_char_range().start.0);
+        // The one that the cursor is just before counts as the next, unless it is selected.
+        let selected = state.cursor.char_range().is_some_and(|r| !r.is_empty());
+        let next = match at.checked_sub(1) {
+            _ if selected || !forwards => items::next_blank(&self.input, at, forwards),
+            Some(before) => items::next_blank(&self.input, before, true),
+            None if self.input.starts_with(BLANK) => Some(0),
+            None => items::next_blank(&self.input, 0, true),
+        };
+        if let Some(next) = next {
+            self.put_cursor(ctx, state, next, true);
+        }
+        next.is_some()
+    }
+
+    /// Works out what has been typed, if it is all there.
+    fn submit(&mut self, ctx: &Context) {
+        if !self.go_to_blank(ctx, true) {
+            let text = std::mem::take(&mut self.input);
+            self.enter(text);
+        }
+    }
+
+    /// Deletes all of something like `floor(` that is beside the cursor. Does nothing if there
+    /// isn't one, or if anything is selected.
+    fn delete_item(&mut self, ctx: &Context, forwards: bool) -> bool {
+        let mut state = TextEditState::load(ctx, input_id()).unwrap_or_default();
+        let length = self.input.chars().count();
+        let (start, end) = state.cursor.char_range().map_or((length, length), |range| {
+            let range = range.as_sorted_char_range();
+            (range.start.0.min(length), range.end.0.min(length))
+        });
+        // The one character that would go, if that is all.
+        let single = match end - start {
+            0 if forwards => Some(start),
+            0 => start.checked_sub(1),
+            1 => Some(start),
+            _ => None,
+        };
+        if let Some(single) = single.filter(|i| self.input.chars().nth(*i) == Some(BLANK))
+            && let Some((text, at)) = items::remove_blank(&self.input, single)
+        {
+            self.input = text;
+            self.put_cursor(ctx, state, at, false);
+            return true;
+        }
+        if start != end {
+            return false;
+        }
+        let at = start;
+        let Some(item) = items::beside(&self.input, at, forwards) else { return false };
+        self.cursor = Some((item.start, item.start));
+        state.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(item.start))));
+        state.store(ctx, input_id());
+        self.input = items::remove(&self.input, item);
+        self.recalled = None;
+        ctx.memory_mut(|m| m.request_focus(input_id()));
+        true
+    }
+
+    /// Without the focus, the input forgets what was selected.
+    fn keep_selection(&self, ctx: &Context) {
+        let Some((primary, secondary)) = self.cursor.filter(|(a, b)| a != b) else { return };
+        let Some(mut state) = TextEditState::load(ctx, input_id()) else { return };
+        if state.cursor.char_range().is_some_and(|r| r.is_empty() && r.primary.index.0 == primary) {
+            state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(secondary), CCursor::new(primary))));
+            state.store(ctx, input_id());
+        }
+    }
+
+    /// Keeps the cursor out of the middle of things like `floor(`.
+    fn snap_cursor(&mut self, ctx: &Context, changed: bool) {
+        let Some(mut state) = TextEditState::load(ctx, input_id()) else { return };
+        let Some(range) = state.cursor.char_range() else { return };
+        let ends = (range.primary.index.0, range.secondary.index.0);
+        let before = self.cursor.replace(ends);
+        // While something is being typed it might not be what it looks like yet.
+        if changed || before == Some(ends) {
+            return;
+        }
+        // Going next to a blank selects it, but it can be left again.
+        let blank = |at: usize| self.input.chars().nth(at) == Some(BLANK);
+        let near = [Some(ends.0), ends.0.checked_sub(1)].into_iter().flatten().find(|at| blank(*at));
+        if let Some(at) = near.filter(|_| range.is_empty())
+            && !before.is_some_and(|(a, b)| a.min(b) == at && a.max(b) == at + 1)
+        {
+            self.put_cursor(ctx, state, at, true);
+            ctx.request_repaint();
+            return;
+        }
+        let pointing = ctx.input(|i| i.pointer.any_down() || i.pointer.any_released());
+        let from = before.filter(|_| !pointing).map(|b| b.0);
+        let primary = items::snap(&self.input, ends.0, from);
+        let secondary = if range.is_empty() { primary } else { items::snap(&self.input, ends.1, None) };
+        if (primary, secondary) != ends {
+            state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(secondary), CCursor::new(primary))));
+            state.store(ctx, input_id());
+            self.cursor = Some((primary, secondary));
+            ctx.request_repaint();
+        }
+    }
+
     fn press(&mut self, ctx: &Context, press: Press) {
         match press {
             Press::Type(text) => self.insert(ctx, text),
             Press::Delete => self.delete(ctx),
             Press::Clear => self.replace(ctx, String::new()),
             Press::MoreDigits => self.send(Request::MoreDigits),
-            Press::Enter => {
-                let text = std::mem::take(&mut self.input);
-                self.enter(text);
-            }
-            Press::Store => {
-                let text = std::mem::take(&mut self.input);
-                let text = if text.trim().is_empty() { "ans" } else { text.trim() };
-                // It might be stored as something else already.
-                self.enter(if text.contains('=') { text.into() } else { format!("x = {text}") });
+            Press::Enter => self.submit(ctx),
+            Press::Menu(kind) => {
+                // Pressing the key again closes it.
+                let open = self.menu.take().is_some_and(|m| m.kind == kind);
+                if !open {
+                    self.menu = Some(Menu::new(ctx, kind));
+                    if matches!(kind, menu::Kind::Recall | menu::Kind::Store) {
+                        self.worker.list(self.session.clone());
+                    }
+                }
             }
             Press::Decimal => {
                 if let Some(form) = other_form(&self.session) {
                     self.send(Request::Form(form));
                 }
             }
-            Press::NextUnit => self.send(Request::NextUnit),
         }
         ctx.memory_mut(|m| m.request_focus(input_id()));
     }
 
+    /// What is being typed without any name for it, or else the last answer.
+    fn to_store(&self) -> Option<String> {
+        let text = match engine::assignment(&self.input) {
+            Some(Ok((_, value))) => value.trim(),
+            _ => self.input.trim(),
+        };
+        if !text.is_empty() {
+            return Some(text.into());
+        }
+        (!self.session.views().is_empty()).then(|| "ans".into())
+    }
+
+    fn offer(&self, menu: &Menu) -> Offer {
+        let offer = |title: &str, choices, otherwise| Offer { title: title.into(), choices, otherwise, new_name: false };
+        match menu.kind {
+            // It has a list of its own.
+            menu::Kind::Unit | menu::Kind::Per => offer("", vec![], ""),
+            menu::Kind::Convert => match self.targets() {
+                Ok(units) => {
+                    let choices = units.iter().map(|u| Choice::unit(u)).collect();
+                    offer("Convert to", choices, "There is nothing to convert this to")
+                }
+                Err(otherwise) => offer("", vec![], otherwise),
+            },
+            menu::Kind::Recall | menu::Kind::Store => {
+                let names = self.session.names();
+                let value = |name: &str| menu.values.iter().find(|v| v.0 == name).map_or(String::new(), |v| v.1.clone());
+                let choice = |name: &str, about| Choice { text: name.into(), about };
+                let mut choices: Vec<_> = names.iter().map(|name| choice(name, value(name))).collect();
+                if menu.kind == menu::Kind::Recall {
+                    return offer("Use a stored value", choices, "Nothing is stored yet.\nShift-click or right-click to store something.");
+                }
+                if self.input.contains(BLANK) {
+                    return offer("", vec![], "Fill in each □ first");
+                }
+                let Some(text) = self.to_store() else { return offer("", vec![], "There is nothing to store yet") };
+                let free = ["x", "y", "z"].into_iter().filter(|n| !names.contains(n) && engine::reserved(n).is_none());
+                choices.extend(free.map(|name| choice(name, "new".into())));
+                Offer { new_name: true, ..offer(&format!("Store {text} as"), choices, "") }
+            }
+        }
+    }
+
+    /// The units that the input, or if there is none the last answer, can be converted to.
+    fn targets(&self) -> Result<Vec<String>, &'static str> {
+        let units = if self.input.trim().is_empty() {
+            self.session.units()
+        } else {
+            match &self.convertible {
+                Some((text, units)) if *text == self.input => units.clone(),
+                _ => return Err("Working…"),
+            }
+        };
+        if units.is_empty() {
+            return Err("Finish the calculation first, to see\nwhat it can be converted to");
+        }
+        if units.iter().all(String::is_empty) {
+            return Ok(vec!["%".into(), "ppm".into()]);
+        }
+        Ok(units.into_iter().filter(|u| !u.is_empty()).collect())
+    }
+
+    fn show_menu(&mut self, ctx: &Context) {
+        let Some(mut menu) = self.menu.take() else { return };
+        let offer = self.offer(&menu);
+        let store = |app: &mut App, name: &str| {
+            if let Some(text) = app.to_store() {
+                app.input.clear();
+                app.enter(format!("{name} = {text}"));
+            }
+        };
+        match (menu.show(ctx, &offer), menu.kind) {
+            (Outcome::Open, _) => self.menu = Some(menu),
+            (Outcome::Closed, _) => {}
+            (Outcome::Named(name), _) => store(self, &name),
+            (Outcome::Unit(unit), menu::Kind::Per) => self.insert(ctx, &menu::per(&unit)),
+            // This one is written before the number.
+            (Outcome::Unit(unit), _) if unit == "pH" => self.insert(ctx, "pH "),
+            (Outcome::Unit(unit), _) => self.insert(ctx, &format!(" {unit}")),
+            (Outcome::Chose(_), menu::Kind::Unit | menu::Kind::Per) => {}
+            (Outcome::Chose(i), menu::Kind::Convert) => {
+                let unit = self.targets().ok().and_then(|units| units.get(i).cloned());
+                if let Some(unit) = unit {
+                    self.convert(ctx, &unit);
+                }
+            }
+            (Outcome::Chose(i), menu::Kind::Recall) => self.insert(ctx, &offer.choices[i].text),
+            (Outcome::Chose(i), menu::Kind::Store) => store(self, &offer.choices[i].text),
+        }
+        if self.menu.is_none() {
+            ctx.memory_mut(|m| m.request_focus(input_id()));
+        }
+    }
+
+    /// Adds a conversion to the input, in place of any it ends with.
+    fn convert(&mut self, ctx: &Context, unit: &str) {
+        let units = self.targets().unwrap_or_default();
+        let text = self.input.trim();
+        let text = match text.rsplit_once(" to ") {
+            Some((value, old)) if units.iter().any(|u| u == old.trim()) => value,
+            _ if text.is_empty() => "ans",
+            _ => text,
+        };
+        self.replace(ctx, format!("{} to {unit}", text.trim_end()));
+    }
+
     fn replace(&mut self, ctx: &Context, text: String) {
         let mut state = TextEditState::load(ctx, input_id()).unwrap_or_default();
-        state.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(text.chars().count()))));
+        let at = text.chars().count();
+        self.cursor = Some((at, at));
+        state.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(at))));
         state.store(ctx, input_id());
         self.input = text;
         ctx.memory_mut(|m| m.request_focus(input_id()));
@@ -443,10 +712,20 @@ impl App {
 
     /// The keys that do something other than type, taken before the input can use them.
     fn shortcuts(&mut self, ctx: &Context) {
+        if self.menu.is_some() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.menu = None;
+        }
         if !ctx.memory(|m| m.has_focus(input_id())) {
             return;
         }
         let pressed = |modifiers, key| ctx.input_mut(|i| i.consume_key(modifiers, key));
+        if self.input.contains(BLANK) {
+            for (modifiers, forwards) in [(Modifiers::SHIFT, false), (Modifiers::NONE, true)] {
+                if pressed(modifiers, Key::Tab) {
+                    self.go_to_blank(ctx, forwards);
+                }
+            }
+        }
         // Those with Shift go first, because it is ignored by the ones without.
         let changes = [
             (Modifiers::SHIFT, Key::Tab, Request::PreviousForm),
@@ -460,6 +739,12 @@ impl App {
                 self.send(request);
             }
         }
+        for (key, forwards) in [(Key::Backspace, false), (Key::Delete, true)] {
+            // Only taken if there is something to do, as otherwise the input deals with it.
+            if ctx.input(|i| i.key_pressed(key) && i.modifiers.is_none()) && self.delete_item(ctx, forwards) {
+                pressed(Modifiers::NONE, key);
+            }
+        }
         if pressed(Modifiers::NONE, Key::ArrowUp) {
             self.recall(ctx, true);
         }
@@ -470,8 +755,7 @@ impl App {
             self.replace(ctx, String::new());
         }
         if pressed(Modifiers::NONE, Key::Enter) {
-            let text = std::mem::take(&mut self.input);
-            self.enter(text);
+            self.submit(ctx);
         }
     }
 
@@ -502,6 +786,7 @@ impl App {
                 CentralPanel::default().frame(Frame::NONE).show(ui, |ui| self.history(ui));
             });
         });
+        self.show_menu(&ctx);
         if (heights - self.heights).abs().max_elem() > 0.5 {
             // They were put where the last ones would have fitted, so do it again before it is seen.
             self.heights = heights;
@@ -686,9 +971,15 @@ impl App {
             .desired_width(f32::INFINITY)
             // Tab and Escape have other uses here than leaving the input.
             .event_filter(EventFilter { tab: true, escape: true, horizontal_arrows: true, vertical_arrows: true });
-        if ui.add(edit).changed() {
+        let changed = ui.add(edit).changed();
+        // A click on a key takes the focus away while the input is being drawn.
+        if !changed && !ui.memory(|m| m.has_focus(input_id())) {
+            self.keep_selection(ui.ctx());
+        }
+        if changed {
             self.recalled = None;
         }
+        self.snap_cursor(&ui.ctx().clone(), changed);
     }
 
     fn keys(&mut self, ui: &mut Ui) {
@@ -708,7 +999,7 @@ impl App {
         let functions = FUNCTIONS
             .iter()
             .filter(|f| found(&[f.usage, f.about]) || found(f.aliases))
-            .map(|f| (f.usage, f.about, format!("{}(|)", f.name)));
+            .map(|f| (f.usage, f.about, format!("{}({})", f.name, vec!["□"; f.arguments.0].join(", "))));
         let constants = CONSTANTS
             .iter()
             .filter(|c| found(&[c.name, c.about]) || found(c.aliases))
@@ -1047,7 +1338,7 @@ mod tests {
     fn buttons_type_at_the_cursor() {
         let mut s = Screen::new(&[]);
         let ctx = s.ctx.clone();
-        for text in ["sqrt(|)", "1", "6"] {
+        for text in ["sqrt(□)", "1", "6"] {
             s.app.insert(&ctx, text);
             s.settle();
         }
@@ -1070,9 +1361,261 @@ mod tests {
         let pos = s.ctx.read_response(keypad::key_id(label)).unwrap_or_else(|| panic!("no key {label}")).rect.center();
         let event = |pressed| Event::PointerButton { pos, button, pressed, modifiers };
         s.frame(vec![Event::ModifiersChanged(modifiers), Event::PointerMoved(pos), event(true)]);
+        // It is held down for a few frames.
+        s.frame(vec![]);
+        s.frame(vec![]);
         s.frame(vec![event(false)]);
         s.frame(vec![Event::ModifiersChanged(Modifiers::NONE)]);
         s.settle();
+    }
+
+    /// Clicks something in the menu that is open.
+    fn choose(s: &mut Screen, text: &str) {
+        s.settle();
+        let menu = s.app.menu.take().expect("a menu is open");
+        let choices: Vec<_> = s.app.offer(&menu).choices.into_iter().map(|c| c.text).collect();
+        s.app.menu = Some(menu);
+        assert!(choices.iter().any(|c| c == text), "{text} isn't one of {choices:?}");
+        let area = s.ctx.memory(|m| m.area_rect(Id::unique("menu"))).expect("it is drawn");
+        // The rows are all the same height, so try each until it is the right one.
+        let row = choices.iter().position(|c| c == text).unwrap() as f32;
+        let heading = 6.0 + 16.0 + 6.0;
+        let pos = pos2(area.left() + 30.0, area.top() + heading + row * 28.0 + 11.0);
+        let event = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        s.frame(vec![Event::PointerMoved(pos), event(true)]);
+        s.frame(vec![event(false)]);
+        s.settle();
+        assert!(s.app.menu.is_none(), "{text} wasn't chosen");
+    }
+
+    fn wait_for_preview(s: &mut Screen) {
+        let start = Instant::now();
+        while !matches!(&s.app.convertible, Some((text, _)) if *text == s.app.input) {
+            assert!(start.elapsed().as_secs() < 20, "no preview");
+            s.frame(vec![]);
+        }
+    }
+
+    #[test]
+    fn choosing_from_menus() {
+        let mut s = Screen::new(&["60 mph"]);
+        // With nothing typed it is the answer that is converted.
+        click(&mut s, "to");
+        choose(&mut s, "m/s");
+        assert_eq!(s.app.input, "ans to m/s");
+        s.press(Modifiers::NONE, Key::Escape);
+        s.write("5 km + 1 mi");
+        wait_for_preview(&mut s);
+        click(&mut s, "to");
+        choose(&mut s, "m");
+        assert_eq!(s.app.input, "5 km + 1 mi to m");
+        wait_for_preview(&mut s);
+        click(&mut s, "to");
+        choose(&mut s, "ft");
+        assert_eq!(s.app.input, "5 km + 1 mi to ft");
+        // Storing it, and using that.
+        click_with(&mut s, "x", PointerButton::Secondary, Modifiers::NONE);
+        choose(&mut s, "y");
+        assert_eq!(s.app.entries[1].input, "y = 5 km + 1 mi to ft");
+        ["2", "×", "x"].iter().for_each(|key| click(&mut s, key));
+        choose(&mut s, "y");
+        assert_eq!(s.app.input, "2 * y");
+        // Escape closes the menu and leaves the input, and so does the key it came from.
+        click(&mut s, "x");
+        assert!(s.app.menu.is_some());
+        s.press(Modifiers::NONE, Key::Escape);
+        assert!(s.app.menu.is_none());
+        ["x", "x"].iter().for_each(|key| click(&mut s, key));
+        assert!(s.app.menu.is_none());
+        assert_eq!(s.app.input, "2 * y");
+        // A click elsewhere closes it too.
+        ["x", "AC"].iter().for_each(|key| click(&mut s, key));
+        assert!(s.app.menu.is_none());
+    }
+
+    #[test]
+    fn entering_units() {
+        let mut s = Screen::new(&[]);
+        // Finds the first one like what is typed.
+        let unit = |s: &mut Screen, search: &str| {
+            click(s, "unit");
+            s.frame(vec![]);
+            s.write(search);
+            s.press(Modifiers::NONE, Key::Enter);
+            s.settle();
+            assert!(s.app.menu.is_none());
+        };
+        ["6", "0"].iter().for_each(|key| click(&mut s, key));
+        unit(&mut s, "km");
+        click(&mut s, "÷");
+        unit(&mut s, "hour");
+        assert_eq!(s.app.input, "60 km / h");
+        click(&mut s, "=");
+        assert_eq!(s.last(), "60 km/h");
+        ["1", "2"].iter().for_each(|key| click(&mut s, key));
+        unit(&mut s, "ft");
+        assert_eq!(s.app.input, "12 ft");
+        click(&mut s, "Del");
+        assert_eq!(s.app.input, "12");
+        unit(&mut s, "pH");
+        assert_eq!(s.app.input, "12pH ");
+        s.press(Modifiers::NONE, Key::Escape);
+        // Clicking one that is listed.
+        click(&mut s, "3");
+        click(&mut s, "unit");
+        s.settle();
+        let area = s.ctx.memory(|m| m.area_rect(Id::unique("menu"))).expect("it is drawn");
+        let pos = area.left_top() + Vec2::new(16.0, 66.0);
+        let event = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        s.frame(vec![Event::PointerMoved(pos), event(true)]);
+        s.frame(vec![event(false)]);
+        s.settle();
+        assert_eq!(s.app.input, "3 m");
+        let first = |search: &str| menu::find_units(search, false)[0].units[0].clone();
+        for (search, want) in [("m", "m"), ("", "m"), ("inch", "in"), ("speed", "m/s"), ("KG", "kg"), ("celsius", "°C"), ("min", "min")] {
+            assert_eq!(first(search), want, "{search}");
+        }
+        assert!(menu::find_units("nothing", false).is_empty());
+        // Every one that is offered to divide by works, and only readings are left out.
+        let all = |dividing| -> Vec<String> { menu::find_units("", dividing).into_iter().flat_map(|g| g.units).collect() };
+        let divisors = all(true);
+        let missing: Vec<_> = all(false).into_iter().filter(|u| !divisors.contains(u)).collect();
+        assert_eq!(missing, ["°C", "°F", "dBm", "dBW", "dBV", "pH", "%"]);
+        s.press(Modifiers::NONE, Key::Escape);
+        for (button, modifiers, search, want) in [
+            (PointerButton::Primary, Modifiers::NONE, "km", "90 km"),
+            (PointerButton::Secondary, Modifiers::NONE, "h", "90 km/h"),
+            (PointerButton::Primary, Modifiers::SHIFT, "m/s", "90 km/h/(m/s)"),
+        ] {
+            if s.app.input.is_empty() {
+                s.write("90");
+            }
+            click_with(&mut s, "unit", button, modifiers);
+            s.frame(vec![]);
+            s.write(search);
+            s.press(Modifiers::NONE, Key::Enter);
+            s.settle();
+            assert_eq!(s.app.input, want);
+        }
+        click(&mut s, "=");
+        assert_eq!(s.last(), "90 km·s/(h·m)");
+        // In either order.
+        let per = (PointerButton::Secondary, "s");
+        let times = (PointerButton::Primary, "m");
+        for (typed, order, want) in [
+            ("", [per, times], "m/s"),
+            ("", [times, per], "m/s"),
+            ("1", [per, times], "1 m/s"),
+            ("60", [per, times], "60 m/s"),
+        ] {
+            s.press(Modifiers::NONE, Key::Escape);
+            typed.chars().for_each(|c| click(&mut s, &c.to_string()));
+            for (button, search) in order {
+                click_with(&mut s, "unit", button, Modifiers::NONE);
+                s.frame(vec![]);
+                s.write(search);
+                s.press(Modifiers::NONE, Key::Enter);
+                s.settle();
+            }
+            assert_eq!(s.app.input, want);
+            s.write(" + 1 m/s");
+            s.press(Modifiers::NONE, Key::Enter);
+            s.settle();
+            assert_eq!(s.last(), if typed == "60" { "61 m/s" } else { "2 m/s" });
+        }
+    }
+
+    #[test]
+    fn menus_with_nothing_to_offer() {
+        let mut s = Screen::new(&[]);
+        let offer = |s: &Screen, kind| s.app.offer(&Menu::new(&s.ctx, kind));
+        for kind in [menu::Kind::Convert, menu::Kind::Recall, menu::Kind::Store] {
+            let offer = offer(&s, kind);
+            assert!(offer.choices.is_empty() && !offer.otherwise.is_empty() && !offer.new_name, "{kind:?}");
+        }
+        s.write("5 km +");
+        wait_for_preview(&mut s);
+        assert!(offer(&s, menu::Kind::Convert).choices.is_empty());
+        assert_eq!(offer(&s, menu::Kind::Store).title, "Store 5 km + as");
+        s.press(Modifiers::NONE, Key::Escape);
+        s.enter("x = 3");
+        s.write("z = x^2");
+        let store = offer(&s, menu::Kind::Store);
+        assert_eq!(store.title, "Store x^2 as");
+        assert_eq!(store.choices.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), ["x", "y", "z"]);
+    }
+
+    #[test]
+    fn filling_in_blanks() {
+        let mut s = Screen::new(&["1/3"]);
+        click(&mut s, "nCr");
+        assert_eq!(s.app.input, "nCr(□, □)");
+        s.write("5");
+        s.press(Modifiers::NONE, Key::Tab);
+        s.write("2");
+        assert_eq!(s.app.input, "nCr(5, 2)");
+        // With none left, Tab is for the answer again.
+        s.press(Modifiers::NONE, Key::Tab);
+        assert_eq!(s.last(), "0.(3)");
+        s.press(Modifiers::NONE, Key::Escape);
+        // One function in another, going around in both directions.
+        ["gcd", "floor"].iter().for_each(|key| click(&mut s, key));
+        assert_eq!(s.app.input, "gcd(floor(□), □)");
+        s.press(Modifiers::NONE, Key::Tab);
+        s.press(Modifiers::NONE, Key::Tab);
+        s.write("7.5");
+        s.press(Modifiers::SHIFT, Key::Tab);
+        s.write("1");
+        assert_eq!(s.app.input, "gcd(floor(7.5), 1)");
+        s.press(Modifiers::NONE, Key::Backspace);
+        assert_eq!(s.app.input, "gcd(floor(7.5), )");
+        s.press(Modifiers::NONE, Key::Escape);
+        // Enter goes to what is missing.
+        click(&mut s, "gcd");
+        s.write("4");
+        s.press(Modifiers::NONE, Key::Enter);
+        assert_eq!((s.app.input.as_str(), s.app.entries.len()), ("gcd(4, □)", 1));
+        ["6", "="].iter().for_each(|key| click(&mut s, key));
+        assert_eq!((s.app.entries[1].input.as_str(), s.last()), ("gcd(4, 6)", "2"));
+        // Something that goes after it leaves it to be filled in.
+        ["√x", "x^2"].iter().for_each(|key| click(&mut s, key));
+        s.write("3");
+        assert_eq!(s.app.input, "sqrt(3²)");
+        s.press(Modifiers::NONE, Key::Escape);
+        ["2", "x^y", "3"].iter().for_each(|key| click(&mut s, key));
+        assert_eq!(s.app.input, "2^3");
+        s.press(Modifiers::NONE, Key::Escape);
+        // The arrow keys stop at them, and Backspace takes away all of an empty function.
+        ["1", "+", "gcd"].iter().for_each(|key| click(&mut s, key));
+        for _ in 0..6 {
+            s.press(Modifiers::NONE, Key::ArrowRight);
+        }
+        for _ in 0..3 {
+            s.press(Modifiers::NONE, Key::ArrowLeft);
+        }
+        s.press(Modifiers::SHIFT, Key::Tab);
+        s.press(Modifiers::SHIFT, Key::Tab);
+        click(&mut s, "Del");
+        assert!(["1 + ", "1 + gcd(□, □)"].contains(&s.app.input.as_str()), "{}", s.app.input);
+    }
+
+    #[test]
+    fn functions_go_around_what_is_selected() {
+        let mut s = Screen::new(&[]);
+        s.write("1 + 2 / 3");
+        for _ in 0..3 {
+            s.press(Modifiers::SHIFT, Key::ArrowLeft);
+        }
+        click(&mut s, "floor");
+        assert_eq!(s.app.input, "1 + floor(2 / 3)");
+        s.write(" + 1");
+        assert_eq!(s.app.input, "1 + floor(2 / 3) + 1");
+        s.press(Modifiers::COMMAND, Key::A);
+        click(&mut s, "x^2");
+        assert_eq!(s.app.input, "(1 + floor(2 / 3) + 1)²");
+        s.press(Modifiers::COMMAND, Key::A);
+        click(&mut s, "7");
+        assert_eq!(s.app.input, "7");
     }
 
     #[test]
@@ -1101,14 +1644,65 @@ mod tests {
         ["+", "sin", "0", "="].iter().for_each(|key| click(&mut s, key));
         assert_eq!((s.app.entries[0].input.as_str(), s.last()), ("asin(1) + sin(0)", "(π/2) rad"));
         shift(&mut s, "x");
-        ["2", "×", "x", "="].iter().for_each(|key| click(&mut s, key));
+        choose(&mut s, "x");
+        ["2", "×", "x"].iter().for_each(|key| click(&mut s, key));
+        choose(&mut s, "x");
+        click(&mut s, "=");
         assert_eq!((s.app.entries[1].input.as_str(), s.last()), ("x = ans", "π rad"));
         shift(&mut s, "cos");
-        assert_eq!(s.app.input, "acos()");
+        assert_eq!(s.app.input, "acos(□)");
         // Those with nothing above them do what they always do, or nothing.
         shift(&mut s, "7");
         right(&mut s, "8");
         assert_eq!(s.app.input, "acos(7)");
+    }
+
+    #[test]
+    fn functions_are_one_item() {
+        let mut s = Screen::new(&[]);
+        for key in ["2", "×", "floor", "7", ".", "5"] {
+            click(&mut s, key);
+        }
+        assert_eq!(s.app.input, "2 * floor(7.5)");
+        let cursor = |s: &Screen| {
+            let range = TextEditState::load(&s.ctx, input_id()).unwrap().cursor.char_range().unwrap();
+            (range.primary.index.0, range.secondary.index.0)
+        };
+        for at in [12, 11, 10, 4, 1, 0, 0] {
+            s.press(Modifiers::NONE, Key::ArrowLeft);
+            assert_eq!(cursor(&s), (at, at));
+        }
+        for at in [1, 4, 10, 11] {
+            s.press(Modifiers::NONE, Key::ArrowRight);
+            assert_eq!(cursor(&s), (at, at));
+        }
+        s.press(Modifiers::NONE, Key::ArrowLeft);
+        s.press(Modifiers::SHIFT, Key::ArrowLeft);
+        assert_eq!(cursor(&s), (4, 10));
+        s.press(Modifiers::NONE, Key::ArrowRight);
+        // The bracket at the other end goes as well.
+        s.press(Modifiers::NONE, Key::Backspace);
+        assert_eq!((s.app.input.as_str(), cursor(&s)), ("2 * 7.5", (4, 4)));
+        s.press(Modifiers::NONE, Key::Backspace);
+        assert_eq!((s.app.input.as_str(), cursor(&s)), ("27.5", (1, 1)));
+        s.press(Modifiers::NONE, Key::Backspace);
+        assert_eq!(s.app.input, "7.5");
+        // One that is only typed is the same, once it is finished.
+        s.press(Modifiers::NONE, Key::Escape);
+        s.write("flood");
+        s.press(Modifiers::NONE, Key::Backspace);
+        s.write("r(");
+        assert_eq!(s.app.input, "floor(");
+        s.press(Modifiers::NONE, Key::Backspace);
+        assert_eq!(s.app.input, "");
+        ["gcd", "Del"].iter().for_each(|key| click(&mut s, key));
+        assert_eq!(s.app.input, "");
+        s.app.insert(&s.ctx.clone(), "sin(□)");
+        s.press(Modifiers::NONE, Key::ArrowLeft);
+        s.press(Modifiers::NONE, Key::Delete);
+        assert_eq!(s.app.input, "");
+        ["π", "e", "2", "="].iter().for_each(|key| click(&mut s, key));
+        assert_eq!((s.app.entries[0].input.as_str(), s.last()), ("π e 2", "2·e·π"));
     }
 
     #[test]
@@ -1233,7 +1827,7 @@ mod tests {
     #[test]
     fn the_fonts_have_every_symbol() {
         let s = Screen::new(&[]);
-        let mut text = "√∛πφτ·×÷−≈…⁰¹²³⁴⁵⁶⁷⁸⁹⁻".to_string();
+        let mut text = "□√∛πφτ·×÷−≈…⁰¹²³⁴⁵⁶⁷⁸⁹⁻".to_string();
         UNITS.iter().for_each(|u| text += u.symbol);
         engine::units::PREFIXES.iter().for_each(|p| text += p.symbol);
         keypad::faces(Mode::Advanced).iter().for_each(|k| text += k.0);
