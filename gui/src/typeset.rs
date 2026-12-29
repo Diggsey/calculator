@@ -2,8 +2,7 @@
 
 use eframe::egui::epaint::QuadraticBezierShape;
 use eframe::egui::{
-    Color32, FontFamily, FontId, Galley, Pos2, Rect, Response, Role, Sense, Stroke, TextStyle, Ui, Vec2, WidgetInfo,
-    pos2, vec2,
+    Color32, FontFamily, FontId, Galley, Pos2, Rect, Response, Role, Sense, Stroke, TextStyle, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 use engine::Math;
 use std::sync::Arc;
@@ -270,12 +269,7 @@ fn draw(ui: &Ui, piece: &Piece, origin: Pos2, color: Color32) {
             Shape::Curve(points, width) => {
                 let points = points.map(|p| p + move_by);
                 let stroke = Stroke::new(*width, color);
-                ui.painter().add(QuadraticBezierShape::from_points_stroke(
-                    points,
-                    false,
-                    Color32::TRANSPARENT,
-                    stroke,
-                ));
+                ui.painter().add(QuadraticBezierShape::from_points_stroke(points, false, Color32::TRANSPARENT, stroke));
             }
         }
     }

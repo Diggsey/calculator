@@ -11,8 +11,8 @@
 use crate::canon::canon;
 use crate::expr::{Expr, Q, int, ratio};
 use crate::units::{Dimension, FREQUENCY, Logarithm, Scale, Unit, ratio_of_kind};
-use crate::{Error, functions, parse, units};
-use num_traits::{One, Zero};
+use crate::{Error, eval, functions, units};
+use num_traits::Zero;
 
 type Res<T> = Result<T, Error>;
 
@@ -105,9 +105,9 @@ impl Quantity {
 
     pub(crate) fn restored([number, unit, kind]: [&str; 3]) -> Res<Quantity> {
         // An angle in the number is only its size, whatever that is a number of.
-        let number = parse::parse(number, &parse::Vars::new())?.value;
+        let number = eval::quantity(number, &eval::Vars::new())?.value;
         canon(&number)?;
-        let quantity = Quantity::new(number, parse::unit(unit)?).possible()?;
+        let quantity = Quantity::new(number, eval::unit(unit)?).possible()?;
         Ok(Quantity { kind: units::kind(kind), ..quantity })
     }
 
@@ -192,9 +192,7 @@ impl Quantity {
         let mut count = 0;
         for (x, away) in &terms {
             if x.reading().is_none() {
-                difference.matches(x, "").or_else(|_| {
-                    error(format!("can't add {} and {}", reading.describe(), x.describe()))
-                })?;
+                difference.matches(x, "").or_else(|_| error(format!("can't add {} and {}", reading.describe(), x.describe())))?;
             } else {
                 reading.matches(x, if *away { "subtract" } else { "add" })?;
                 count += if *away { -1 } else { 1 };
@@ -209,7 +207,10 @@ impl Quantity {
                 return error(if count > 1 {
                     format!("can't add one {what} ({unit}) to another; add {difference}, convert to {other}, or use mean")
                 } else {
-                    format!("can't take {} from something that isn't a reading; convert it first, as in x to {other}", reading.describe())
+                    format!(
+                        "can't take {} from something that isn't a reading; convert it first, as in x to {other}",
+                        reading.describe()
+                    )
                 });
             }
         };
@@ -369,25 +370,13 @@ impl Quantity {
     fn rescaled(mut self, unit: Unit, refuse: impl Fn(&Quantity, &Unit) -> Res<Quantity>) -> Res<Quantity> {
         let target = unit.dimension();
         if self.dimension != target {
-            let (from, to) = (self.dimension.angle(), target.angle());
-            let turns = |kind: Option<&str>, angle: &Q| kind == Some(FREQUENCY) && *angle == int(1);
-            let scale = if self.dimension.without_angle() != target.without_angle() {
-                None
-            } else if turns(self.kind, to) {
-                Some(int(2)) // a cycle is a whole turn
-            } else if turns(unit.kind(), from) {
-                Some(ratio(1, 2))
-            } else {
-                // One radian is 1, so it can be put in or left out.
-                let either = from.is_zero() || to.is_zero();
-                (either && self.kind.is_none() && unit.kind().is_none()).then(Q::one)
-            };
-            let Some(scale) = scale else {
+            // One radian is 1, so it can be put in or left out. Hertz are only /s, as anything
+            // else would make a difference to where in a calculation they are converted.
+            let either = self.dimension.angle().is_zero() || target.angle().is_zero();
+            let plain = |kind: Option<&str>| kind.is_none_or(|k| k == FREQUENCY);
+            let same = self.dimension.without_angle() == target.without_angle();
+            if !(same && either && plain(self.kind) && plain(unit.kind())) {
                 return refuse(&self, &unit);
-            };
-            if !scale.is_one() {
-                let pi = Expr::Pi.powq(int(if scale == int(2) { 1 } else { -1 }));
-                self.value = Expr::Mul(vec![self.value, Expr::Num(scale), pi]);
             }
             self.dimension = target;
         }

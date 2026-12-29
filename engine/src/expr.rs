@@ -2,7 +2,7 @@
 
 use num_bigint::BigInt;
 use num_rational::BigRational;
-use num_traits::{One, Signed, Zero};
+use num_traits::{One, Signed, ToPrimitive, Zero};
 use std::fmt;
 
 pub type Q = BigRational;
@@ -30,19 +30,35 @@ pub enum Func {
 }
 
 impl Func {
-    pub fn name(self) -> &'static str {
+    pub const ALL: [Func; 10] =
+        [Func::Ln, Func::Sin, Func::Cos, Func::Tan, Func::Asin, Func::Acos, Func::Atan, Func::Sinh, Func::Cosh, Func::Tanh];
+
+    /// How it is written, and what it is called in the rules that search for forms.
+    const fn names(self) -> (&'static str, &'static str) {
         match self {
-            Func::Ln => "ln",
-            Func::Sin => "sin",
-            Func::Cos => "cos",
-            Func::Tan => "tan",
-            Func::Asin => "asin",
-            Func::Acos => "acos",
-            Func::Atan => "atan",
-            Func::Sinh => "sinh",
-            Func::Cosh => "cosh",
-            Func::Tanh => "tanh",
+            Func::Ln => ("ln", "Ln"),
+            Func::Sin => ("sin", "Sin"),
+            Func::Cos => ("cos", "Cos"),
+            Func::Tan => ("tan", "Tan"),
+            Func::Asin => ("asin", "Asin"),
+            Func::Acos => ("acos", "Acos"),
+            Func::Atan => ("atan", "Atan"),
+            Func::Sinh => ("sinh", "Sinh"),
+            Func::Cosh => ("cosh", "Cosh"),
+            Func::Tanh => ("tanh", "Tanh"),
         }
+    }
+
+    pub fn name(self) -> &'static str {
+        self.names().0
+    }
+
+    pub fn head(self) -> &'static str {
+        self.names().1
+    }
+
+    pub fn from_head(head: &str) -> Option<Func> {
+        Func::ALL.into_iter().find(|f| f.head() == head)
     }
 }
 
@@ -92,6 +108,18 @@ impl Expr {
         1 + self.children().iter().map(|c| c.size()).sum::<usize>()
     }
 
+    /// The bits in the longest number in it.
+    pub fn longest_number(&self) -> u64 {
+        let own = if let Expr::Num(q) = self { q.numer().bits().max(q.denom().bits()) } else { 0 };
+        self.children().iter().map(|c| c.longest_number()).fold(own, u64::max)
+    }
+
+    /// The bits in all of the numbers in it.
+    pub fn number_bits(&self) -> u64 {
+        let own = if let Expr::Num(q) = self { q.numer().bits() + q.denom().bits() } else { 0 };
+        own + self.children().iter().map(|c| c.number_bits()).sum::<u64>()
+    }
+
     /// Flattens nested sums and products, folds their rational parts, and puts
     /// terms in display order, so forms that differ only in layout become equal.
     pub fn tidy(&self) -> Expr {
@@ -102,6 +130,7 @@ impl Expr {
                 let (a, b) = (a.tidy(), b.tidy());
                 match (&a, &b) {
                     (_, Expr::Num(q)) if q.is_one() => a,
+                    (Expr::Num(n), Expr::Num(q)) if !q.is_integer() => whole_root(n, q).map_or(a.pow(b), Expr::Num),
                     // Dividing by a number is part of writing a fraction.
                     (Expr::Num(n), Expr::Num(q)) if *q == int(-1) && !n.is_zero() => Expr::Num(n.recip()),
                     // 1/(x/2) is 2/x.
@@ -168,6 +197,16 @@ impl Expr {
             }
         }
     }
+}
+
+/// n^q, if n is a small number whose root is exact, as in √9.
+fn whole_root(n: &Q, q: &Q) -> Option<Q> {
+    let (k, power) = (q.denom().to_u32()?, q.numer().to_i32().filter(|p| p.abs() <= 8)?);
+    if !n.is_positive() || n.numer().bits().max(n.denom().bits()) > 64 {
+        return None;
+    }
+    let root = Q::new(n.numer().nth_root(k), n.denom().nth_root(k));
+    (root.pow(k as i32) == *n).then(|| root.pow(power))
 }
 
 /// Merges terms that differ only in their coefficient. They must be tidy already.

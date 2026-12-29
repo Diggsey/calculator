@@ -1,47 +1,44 @@
 //! An exact calculator. Numbers are kept as expressions and never rounded;
 //! decimals are produced only for display.
 
-mod algebraic;
-mod arctan;
+mod cache;
 mod canon;
-mod congruence;
-mod cyclotomic;
-mod denest;
-pub mod expr;
-mod factor;
-mod field;
+mod eval;
+mod expr;
 mod forms;
 pub mod functions;
-mod hyperbolic;
-mod logs;
 mod math;
 mod numeric;
-mod parse;
 mod quantity;
-mod real;
-mod roots;
+mod rules;
+mod search;
 mod session;
-mod trig;
+mod stop;
+mod syntax;
 pub mod units;
 mod views;
-mod waves;
 
+pub use eval::{Vars, check_name, reserved};
 use expr::Expr;
+pub use math::Math;
+pub use quantity::Quantity;
+use search::Forms;
+pub use session::{ANSWER, MAX_DIGITS, Session};
 use std::fmt;
 use std::sync::OnceLock;
+pub use stop::stop_when;
+pub use syntax::{in_name, is_raised, number_length};
 use units::Unit;
-use views::Forms;
-pub use math::Math;
-pub use parse::{Vars, reserved};
-pub use quantity::Quantity;
-pub use session::Session;
-pub use views::View;
+pub use views::{Digits, Form, View};
 
 pub const DEFAULT_DIGITS: usize = 12;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
     Parse(String),
+    /// This is written straight after a division, so it could go with all of it or with only
+    /// the last part.
+    Unclear(String),
     DivisionByZero,
     Domain(&'static str),
     /// Quantities that can't be combined, or a unit where there shouldn't be one.
@@ -59,6 +56,9 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Parse(m) | Error::Units(m) => write!(f, "{m}"),
+            Error::Unclear(x) => {
+                write!(f, "it isn't clear what {x} applies to: write 1/2 {x} for (1/2) {x}, or 1 / 2{x} for 1/(2 {x})")
+            }
             Error::DivisionByZero => write!(f, "division by zero"),
             Error::Domain(m) => write!(f, "{m}"),
             Error::Undetermined => write!(f, "can't determine whether part of this is exactly zero"),
@@ -76,17 +76,15 @@ impl std::error::Error for Error {}
 #[derive(Clone, Debug)]
 struct Shown {
     value: canon::Canon,
-    exact: Vec<(&'static str, Expr)>,
+    exact: Vec<(Form, Expr)>,
 }
 
 impl Shown {
     fn new(x: &Expr) -> Result<Shown, Error> {
         let value = canon::canon(x)?;
-        Ok(match views::exact(x, &value)? {
+        Ok(match search::exact(x, &value)? {
             Forms::Listed(exact) => Shown { value, exact },
-            Forms::Number(q) => {
-                Shown { value: canon::Canon::num(q.clone()), exact: vec![("simplest", Expr::Num(q))] }
-            }
+            Forms::Number(q) => Shown { value: canon::Canon::num(q.clone()), exact: vec![(Form::Simplest, Expr::Num(q))] },
         })
     }
 }
@@ -114,6 +112,13 @@ impl Answer {
         self.units.iter().map(|(u, _)| u)
     }
 
+    /// The units this can be converted to, as they are typed.
+    pub fn conversions(&self) -> Vec<String> {
+        let plain = self.units().all(Unit::is_none);
+        let fractions = plain.then_some(units::FRACTIONS).into_iter().flatten().map(|u| u.to_string());
+        self.units().filter(|u| !u.is_none()).map(ToString::to_string).chain(fractions).collect()
+    }
+
     /// The simplest exact form, in the best unit.
     pub fn simplest(&self) -> String {
         self.views(DEFAULT_DIGITS).swap_remove(0).text
@@ -128,29 +133,7 @@ impl Answer {
     /// As `views`, for any of `units` by its position.
     pub fn views_in(&self, unit: usize, digits: usize) -> Result<Vec<View>, Error> {
         let forms = self.forms(unit)?;
-        let mut out: Vec<View> = forms.exact.iter().map(|(label, x)| View::new(label, x.to_string())).collect();
-        if let Some(q) = forms.value.as_num() {
-            let simplest = out[0].number.clone();
-            // Not every way of writing it can be typed in, but the fraction can.
-            let fraction = |v: View| View { input: q.to_string(), ..v };
-            out.extend(views::rational(&q).into_iter().filter(|v| v.number != simplest).map(fraction));
-            // 96 1/2 says more than 193/2.
-            if let Some(mixed) = views::mixed(&q) {
-                out[0].label = "fraction";
-                out.insert(0, View::new("simplest", mixed));
-            }
-            // And 96.5 is plainer still.
-            if let Some(short) = views::short_decimal(&q) {
-                let mixed = out.iter().any(|v| v.label == "fraction");
-                out[0].label = if mixed { "mixed number" } else { "fraction" };
-                out.insert(0, View::new("simplest", short));
-            }
-        }
-        let decimal = views::decimal(&forms.value, digits);
-        if !out.iter().any(|v| v.number == decimal) {
-            out.push(View::new("decimal", decimal));
-        }
-        Ok(out.into_iter().map(|v| v.with_unit(&self.units[unit].0)).collect())
+        Ok(views::list(&forms.value, &forms.exact, &self.units[unit].0, digits))
     }
 
     /// The value as shown in one of `units`, for use in later calculations.
@@ -163,24 +146,21 @@ impl Answer {
 }
 
 pub fn evaluate(text: &str, vars: &Vars) -> Result<Answer, Error> {
-    let quantity = parse::parse(text, vars)?;
+    let quantity = eval::quantity(text, vars)?;
     let units = quantity.unit.alternatives().into_iter().map(|u| (u, OnceLock::new())).collect();
     let answer = Answer { quantity, units };
     answer.forms(0)?;
     Ok(answer)
 }
 
+/// The names in a list of stored values, as `Session::save` writes them.
+pub fn saved_names(saved: &str) -> impl Iterator<Item = &str> {
+    saved.lines().filter_map(|line| line.split('\t').next())
+}
+
 /// Splits `name = expression`. Returns `None` for a plain expression.
 pub fn assignment(text: &str) -> Option<Result<(&str, &str), Error>> {
     let (name, rest) = text.split_once('=')?;
     let name = name.trim();
-    let valid = name.starts_with(|c: char| c.is_alphabetic() || c == '_')
-        && name.chars().all(|c| c.is_alphanumeric() || c == '_');
-    Some(if !valid {
-        Err(Error::Parse("only a name can go before '='".into()))
-    } else if let Some(reason) = reserved(name) {
-        Err(Error::Parse(reason))
-    } else {
-        Ok((name, rest))
-    })
+    Some(check_name(name).map(|()| (name, rest)))
 }

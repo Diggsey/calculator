@@ -17,6 +17,9 @@ pub const SHIFTED: Color32 = rgb(214, 194, 72);
 pub const FUNCTION_KEY: Color32 = rgb(27, 28, 32);
 pub const NUMBER_KEY: Color32 = rgb(121, 127, 134);
 pub const COMMAND_KEY: Color32 = rgb(186, 92, 122);
+/// Behind the equals sign that stands for the program.
+#[cfg(any(not(target_arch = "wasm32"), test))]
+pub const ICON: Color32 = rgb(37, 99, 235);
 
 /// The same colours for every state of a control, apart from its background.
 fn controls(visuals: &mut Visuals, text: Color32, back: [Color32; 3], line: Color32) {

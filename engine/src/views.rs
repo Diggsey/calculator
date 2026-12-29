@@ -1,18 +1,67 @@
 //! The different ways one number can be shown.
 
-use crate::canon::{Canon, canon_direct, factor};
-use crate::expr::{Expr, Q, int};
+use crate::canon::{Canon, factor};
+use crate::expr::{Expr, Func, Q};
+use crate::numeric;
 use crate::numeric::Decimal;
 use crate::units::Unit;
-use crate::{Error, arctan, denest, forms, hyperbolic, logs, numeric, trig, waves};
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::{One, Signed, Zero};
-use std::collections::{HashSet, VecDeque};
+
+/// A way of writing a number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Form {
+    Simplest,
+    Fraction,
+    MixedNumber,
+    Expanded,
+    Factored,
+    Product,
+    SingleFraction,
+    Compact,
+    RepeatingDecimal,
+    PrimeFactors,
+    Decimal,
+}
+
+impl Form {
+    pub fn label(self) -> &'static str {
+        match self {
+            Form::Simplest => "simplest",
+            Form::Fraction => "fraction",
+            Form::MixedNumber => "mixed number",
+            Form::Expanded => "expanded",
+            Form::Factored => "factored",
+            Form::Product => "product",
+            Form::SingleFraction => "single fraction",
+            Form::Compact => "compact",
+            Form::RepeatingDecimal => "repeating decimal",
+            Form::PrimeFactors => "prime factors",
+            Form::Decimal => "decimal",
+        }
+    }
+
+    /// Whether it is written in digits, so that a unit after it can only apply to all of it.
+    fn is_digits(self) -> bool {
+        matches!(self, Form::Decimal | Form::RepeatingDecimal)
+    }
+}
+
+/// How much of a number is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Digits {
+    Exact,
+    /// There are more digits than these.
+    CutShort,
+    /// There is only an explanation of why there are none.
+    Unavailable,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct View {
-    pub label: &'static str,
+    pub form: Form,
+    pub digits: Digits,
     /// The number with its unit, as it would be written.
     pub text: String,
     pub number: String,
@@ -24,29 +73,44 @@ pub struct View {
 }
 
 impl View {
-    pub(crate) fn new(label: &'static str, number: String) -> View {
-        // Explanations of why there is no decimal have words in them.
-        let explained = label == "decimal" && number.contains(' ') && !number.starts_with('≈');
-        let input = if explained { String::new() } else { number.replace("≈ ", "").replace('…', "") };
-        View { label, text: number.clone(), number, unit: String::new(), input }
+    fn new(form: Form, number: String, digits: Digits) -> View {
+        let input = match digits {
+            Digits::Exact => number.clone(),
+            Digits::CutShort => number.replace("≈ ", "").replace('…', ""),
+            Digits::Unavailable => String::new(),
+        };
+        View { form, digits, text: number.clone(), number, unit: String::new(), input }
+    }
+
+    fn exact(form: Form, number: String) -> View {
+        View::new(form, number, Digits::Exact)
+    }
+
+    pub fn label(&self) -> &'static str {
+        self.form.label()
     }
 
     /// Whether `input` is exactly this value and not only the digits shown.
     pub fn is_exact(&self) -> bool {
-        !self.input.is_empty() && !self.number.contains(['…', '≈'])
+        self.digits == Digits::Exact
     }
 
-    pub(crate) fn with_unit(mut self, unit: &Unit) -> View {
+    /// `is_angle` is whether the number is written with a function that gives an angle.
+    fn with_unit(mut self, unit: &Unit, is_angle: bool) -> View {
         if unit.is_none() {
             return self;
         }
         let name = unit.to_string();
-        let exact = !["decimal", "repeating decimal"].contains(&self.label);
+        let exact = !self.form.is_digits();
+        // The unit goes with the last factor, and asin(x)·(2 rad) would be in rad².
+        if is_angle && exact && has_outside(&self.number, |c, _| c == '·') {
+            self.number = format!("({})", self.number);
+            self.input = format!("({})", self.input);
+        }
         self.text = join(&self.number, unit, &name, exact);
         if !self.input.is_empty() {
             // asin(x) /s would be an angle divided by a time, so in radians per second.
-            let angle = ["asin(", "acos(", "atan("].iter().any(|f| self.input.contains(f));
-            let written = if angle && name.starts_with('/') { unit.without_division() } else { name.clone() };
+            let written = if is_angle && name.starts_with('/') { unit.without_division() } else { name.clone() };
             self.input = join(&self.input, unit, &written, true);
         }
         self.unit = name;
@@ -54,14 +118,49 @@ impl View {
     }
 }
 
+/// Whether an inverse trigonometric function is used in writing x.
+fn is_angle(x: &Expr) -> bool {
+    matches!(x, Expr::Call(Func::Asin | Func::Acos | Func::Atan, _)) || x.children().into_iter().any(is_angle)
+}
+
+/// Every view of `value`, given its exact forms, in cycle order. The decimal comes last,
+/// unless it is short enough to be the simplest.
+pub fn list(value: &Canon, exact: &[(Form, Expr)], unit: &Unit, digits: usize) -> Vec<View> {
+    let mut out: Vec<(View, bool)> = exact.iter().map(|(form, x)| (View::exact(*form, x.to_string()), is_angle(x))).collect();
+    if let Some(q) = value.as_num() {
+        let simplest = out[0].0.number.clone();
+        // Not every way of writing it can be typed in, but the fraction can.
+        let fraction = |v: View| (View { input: q.to_string(), ..v }, false);
+        out.extend(rational(&q).into_iter().filter(|v| v.number != simplest).map(fraction));
+        // 96 1/2 says more than 193/2.
+        let mixed = mixed(&q);
+        let has_mixed = mixed.is_some();
+        if let Some(mixed) = mixed {
+            out[0].0.form = Form::Fraction;
+            out.insert(0, (View::exact(Form::Simplest, mixed), false));
+        }
+        // And 96.5 is plainer still.
+        if let Some(short) = short_decimal(&q) {
+            out[0].0.form = if has_mixed { Form::MixedNumber } else { Form::Fraction };
+            out.insert(0, (View::exact(Form::Simplest, short), false));
+        }
+    }
+    let (decimal, digits) = decimal(value, digits);
+    if !out.iter().any(|(v, _)| v.number == decimal) {
+        out.push((View::new(Form::Decimal, decimal, digits), false));
+    }
+    out.into_iter().map(|(v, is_angle)| v.with_unit(unit, is_angle)).collect()
+}
+
 /// A number and a unit, with the brackets needed for all of the number to be in that unit.
 /// `written` is how to write the unit, and `exact` is whether this has to be read back.
 fn join(number: &str, unit: &Unit, written: &str, exact: bool) -> String {
-    // Without brackets 1/2 m means the same on its own, but not after 10 s ×. And % binds more tightly than powers and roots.
+    // % binds more tightly than powers and roots.
     let loose = written.starts_with('%') && number.contains(['^', '√']);
     // A mixed number is all one number, though.
     let whole = is_mixed(number);
-    let split = exact && !whole && splits(number);
+    // A sum or a division would only have the unit on its last part.
+    let split = exact && !whole && has_outside(number, |c, i| matches!(c, '+' | '/') || (c == '-' && i > 0));
     // In 2π °C it is only the π that has the unit, and a reading can't be doubled.
     let simple = whole || number.chars().all(|c| c.is_ascii_digit() || "-.…≈ ".contains(c));
     let product = unit.reading().is_some() && !simple && (exact || number.contains('×'));
@@ -70,8 +169,8 @@ fn join(number: &str, unit: &Unit, written: &str, exact: bool) -> String {
     format!("{number}{}{written}", if attached { "" } else { " " })
 }
 
-/// Whether there is a sum or a division outside any brackets.
-fn splits(text: &str) -> bool {
+/// Whether any character outside brackets is one of these, given its position as well.
+fn has_outside(text: &str, wanted: impl Fn(char, usize) -> bool) -> bool {
     let mut depth = 0;
     text.char_indices().any(|(i, c)| {
         match c {
@@ -79,188 +178,12 @@ fn splits(text: &str) -> bool {
             ')' => depth -= 1,
             _ => {}
         }
-        depth == 0 && (matches!(c, '+' | '/') || (c == '-' && i > 0))
+        depth == 0 && wanted(c, i)
     })
 }
 
-pub enum Forms {
-    Listed(Vec<(&'static str, Expr)>),
-    Number(Q),
-}
-
-/// Past this size the search is skipped and only the direct forms are shown.
-const MAX_SEARCH_SIZE: usize = 60;
-const MAX_PERIOD: usize = 30;
-/// The most sub-expressions that rules are applied to.
-const MAX_PARTS: usize = 16;
-/// How many of the simplest forms are checked for being a plain number.
-const MAX_CHECKED: usize = 4;
-
-/// The kind of form, judged by its outermost shape.
-fn shape(x: &Expr) -> &'static str {
-    match x {
-        Expr::Add(xs) => {
-            let bracketed = |x: &Expr| matches!(x, Expr::Mul(ys) if ys.iter().any(|y| matches!(y, Expr::Add(_))));
-            if xs.iter().any(bracketed) { "partly expanded" } else { "expanded" }
-        }
-        Expr::Mul(xs) => {
-            if matches!(&xs[0], Expr::Num(q) if !q.is_integer()) {
-                "single fraction"
-            } else if matches!(&xs[..], [Expr::Num(q), Expr::Add(_)] if *q == int(-1)) {
-                "partly expanded"
-            } else if xs.iter().any(|x| matches!(x, Expr::Add(_))) {
-                "factored"
-            } else {
-                "product"
-            }
-        }
-        _ => "compact",
-    }
-}
-
-fn positive_parts(x: &Expr, out: &mut Vec<Expr>) {
-    if !matches!(x, Expr::Num(_) | Expr::Pi | Expr::E)
-        && !out.contains(x)
-        && numeric::sign_within(x, 128) == Some(1)
-    {
-        out.push(x.clone());
-    }
-    for c in x.children() {
-        positive_parts(c, out);
-    }
-}
-
-/// Other ways to write one value, from every rule that can rewrite rather than only prove.
-fn rewrites(value: &Canon) -> Vec<Expr> {
-    let mut out = vec![value.to_expr()];
-    out.extend(value.factored());
-    for other in trig::alternatives(value) {
-        out.push(other.to_expr());
-        out.extend(other.factored());
-    }
-    if let Some((top, bottoms)) = trig::single_fraction(value) {
-        let mut tops = vec![top.to_expr()];
-        tops.extend(top.factored());
-        for top in tops {
-            for bottom in &bottoms {
-                out.push(Expr::Mul(vec![top.clone(), bottom.to_expr().powq(int(-1))]).tidy());
-                // Also with each factor under its own power, so they can cancel separately.
-                if let Ok(inverse) = bottom.pow(&int(-1)) {
-                    out.push(Expr::Mul(vec![top.clone(), inverse.to_expr()]).tidy());
-                }
-            }
-        }
-    }
-    out.extend(value.sine_root());
-    out.extend(arctan::single_calls(value));
-    out.extend(waves::rewrites(value));
-    out.extend(logs::joined(value));
-    out.extend(logs::gathered(value));
-    out.extend(hyperbolic::rewrite(value));
-    out.extend(denest::add_roots(value).map(|x| x.to_expr()));
-    out.retain(|x| x.size() <= MAX_SEARCH_SIZE);
-    out
-}
-
-/// Applies the rules to each part of the expressions as well as to the whole, so that
-/// the search can combine a rewrite in one place with a different one elsewhere. The
-/// pieces of what the rules produce are left alone, as they are in simplest terms already.
-fn part_rewrites(whole: &Expr) -> Vec<Vec<Expr>> {
-    let mut seen = HashSet::new();
-    let mut queue: VecDeque<Expr> = whole.children().into_iter().cloned().collect();
-    let mut out = vec![];
-    while let Some(x) = queue.pop_front() {
-        if out.len() >= MAX_PARTS || x.children().is_empty() || !seen.insert(x.clone()) {
-            continue;
-        }
-        queue.extend(x.children().into_iter().cloned());
-        let Ok(value) = canon_direct(&x) else { continue };
-        let mut equal = rewrites(&value);
-        equal.retain(|y| *y != x);
-        equal.dedup();
-        if !equal.is_empty() {
-            equal.insert(0, x);
-            out.push(equal);
-        }
-    }
-    out
-}
-
-/// Every way found of writing `value`.
-fn search(value: &Canon) -> Vec<Expr> {
-    let expanded = value.to_expr();
-    if expanded.size() > MAX_SEARCH_SIZE {
-        let mut seeds = vec![expanded];
-        seeds.extend(value.factored());
-        return seeds;
-    }
-    let seeds = rewrites(value);
-    let parts = part_rewrites(&expanded);
-    let mut positive = vec![];
-    seeds.iter().chain(parts.iter().flatten()).for_each(|s| positive_parts(s, &mut positive));
-    forms::equal_forms(&seeds, &parts, &positive)
-}
-
-/// The plain number that one of these forms works out to, such as 0 for ln(1).
-fn number_among<'a>(value: &Canon, forms: impl IntoIterator<Item = &'a Expr>) -> Option<Q> {
-    let q = forms.into_iter().take(MAX_CHECKED).find_map(|x| canon_direct(x).ok()?.as_num())?;
-    let agrees = numeric::agree(&value.to_expr(), &Expr::Num(q.clone())) != Some(false);
-    agrees.then_some(q)
-}
-
-/// Whether the search shows that `value` is zero.
-pub fn hidden_zero(value: &Canon) -> bool {
-    number_among(value, &search(value)).is_some_and(|q| q.is_zero())
-}
-
-/// Exact forms with their labels, simplest first. Also returns a plain number equal to
-/// `value` if the search exposed one that `value` itself doesn't show.
-pub fn exact(original: &Expr, value: &Canon) -> Result<Forms, Error> {
-    let expanded = value.to_expr();
-    // The exact core and this check share no code beyond the expression type.
-    if numeric::agree(original, &expanded) == Some(false) {
-        return Err(Error::Internal);
-    }
-    if matches!(expanded, Expr::Num(_)) {
-        return Ok(Forms::Listed(vec![("simplest", expanded)]));
-    }
-    let mut found = search(value);
-    if let Some(q) = number_among(value, &found) {
-        return Ok(Forms::Number(q));
-    }
-    found.sort_by_cached_key(|x| (forms::cost(x), x.to_string()));
-    // What was typed is only worth showing if nothing found is as simple.
-    let entered = original.tidy();
-    if forms::cost(&entered) < forms::cost(&found[0]) {
-        found.insert(0, entered);
-    }
-
-    let mut out: Vec<(&'static str, Expr)> = vec![];
-    let mut shapes = vec![];
-    // How much longer than the simplest a form can be and still be worth offering.
-    let least = forms::cost(&found[0]);
-    let ceiling = |shape| match shape {
-        "expanded" => u64::MAX,
-        "factored" | "product" => 2 * least + 6,
-        _ => 3 * least / 2 + 5,
-    };
-    for x in found {
-        let s = shape(&x);
-        let useful = s != "partly expanded" && forms::cost(&x) <= ceiling(s);
-        let wanted = out.is_empty() || (useful && !shapes.contains(&s));
-        if !wanted || numeric::agree(&expanded, &x) == Some(false) {
-            continue;
-        }
-        let label = if out.is_empty() { "simplest" } else { s };
-        shapes.push(s);
-        out.push((label, x));
-    }
-    Ok(Forms::Listed(out))
-}
-
-/// Forms that only make sense for a rational number.
 /// A whole number and a fraction, for a fraction that is more than one.
-pub fn mixed(q: &Q) -> Option<String> {
+fn mixed(q: &Q) -> Option<String> {
     let (whole, rest) = q.numer().abs().div_rem(q.denom());
     let sign = if q.is_negative() { "-" } else { "" };
     let split = !rest.is_zero() && !whole.is_zero();
@@ -271,7 +194,7 @@ pub fn mixed(q: &Q) -> Option<String> {
 const SHORT_PLACES: usize = 2;
 
 /// All of a decimal, if it isn't a whole number and ends after a place or two.
-pub fn short_decimal(q: &Q) -> Option<String> {
+fn short_decimal(q: &Q) -> Option<String> {
     let scaled = q.abs() * Q::from_integer(BigInt::from(10).pow(SHORT_PLACES as u32));
     if q.is_integer() || !scaled.is_integer() {
         return None;
@@ -287,18 +210,22 @@ fn is_mixed(number: &str) -> bool {
     number.contains(' ') && number.chars().all(|c| c.is_ascii_digit() || " -/".contains(c)) && !number.contains(" -")
 }
 
-pub fn rational(q: &Q) -> Vec<View> {
+/// Forms that only make sense for a rational number.
+fn rational(q: &Q) -> Vec<View> {
     let mut out = vec![];
     let sign = if q.is_negative() { "-" } else { "" };
     let (n, d) = (q.numer().abs(), q.denom().clone());
     if let Some(text) = repeating(&n, &d) {
-        out.push(View::new("repeating decimal", format!("{sign}{text}")));
+        out.push(View::exact(Form::RepeatingDecimal, format!("{sign}{text}")));
     }
     if let Some(text) = prime_factors(&n, &d) {
-        out.push(View::new("prime factors", format!("{sign}{text}")));
+        out.push(View::exact(Form::PrimeFactors, format!("{sign}{text}")));
     }
     out
 }
+
+/// The longest group of digits that is shown repeating.
+const MAX_PERIOD: usize = 30;
 
 fn repeating(n: &BigInt, d: &BigInt) -> Option<String> {
     let mut odd = d.clone();
@@ -344,8 +271,7 @@ fn prime_factors(n: &BigInt, d: &BigInt) -> Option<String> {
         return None;
     }
     let side = |fs: &[(BigInt, u32)]| {
-        let parts: Vec<String> =
-            fs.iter().map(|(p, k)| if *k == 1 { p.to_string() } else { format!("{p}^{k}") }).collect();
+        let parts: Vec<String> = fs.iter().map(|(p, k)| if *k == 1 { p.to_string() } else { format!("{p}^{k}") }).collect();
         if parts.is_empty() { "1".into() } else { parts.join("·") }
     };
     Some(match bottom.len() {
@@ -356,15 +282,15 @@ fn prime_factors(n: &BigInt, d: &BigInt) -> Option<String> {
 }
 
 /// Decimal text to `significant` digits. A trailing `…` means more digits follow.
-pub fn decimal(value: &Canon, significant: usize) -> String {
+fn decimal(value: &Canon, significant: usize) -> (String, Digits) {
     let x = value.to_expr();
     let significant = significant.max(1);
     if let Expr::Num(q) = &x {
         if q.is_integer() && q.numer().bits() < 70 {
-            return q.to_string();
+            return (q.to_string(), Digits::Exact);
         }
         if let Some(text) = terminating(q, significant) {
-            return text;
+            return (text, Digits::Exact);
         }
     }
     let mut d = numeric::decimal(&x, significant);
@@ -375,7 +301,11 @@ pub fn decimal(value: &Canon, significant: usize) -> String {
     {
         d = numeric::decimal(&x, exponent as usize + 3);
     }
-    decimal_text(&d)
+    let shown = match d {
+        Decimal::Digits { .. } | Decimal::Power { .. } => Digits::CutShort,
+        Decimal::NearZero { .. } | Decimal::Unknown => Digits::Unavailable,
+    };
+    (decimal_text(&d), shown)
 }
 
 /// Numbers from 10^21 up, or below 10^-6, use scientific notation.
@@ -440,11 +370,13 @@ fn terminating(q: &Q, significant: usize) -> Option<String> {
     }
     let scaled = (q * Q::from_integer(BigInt::from(10).pow(places))).to_integer().abs().to_string();
     let short = scientific(&scaled, places, significant, q.is_negative());
-    if short.is_some() || places == 0 || scaled.len() > significant || places as usize > significant + 6 {
+    // The whole part is always shown in full, with two places after it.
+    let whole = scaled.len().saturating_sub(places as usize);
+    let room = if whole <= MAX_PLAIN as usize { significant.max(whole + 2) } else { significant };
+    if short.is_some() || places == 0 || scaled.len() > room || places as usize > significant + 6 {
         return short;
     }
     let padded = format!("{scaled:0>width$}", width = places as usize + 1);
     let (whole, part) = padded.split_at(padded.len() - places as usize);
     Some(format!("{}{whole}.{part}", if q.is_negative() { "-" } else { "" }))
 }
-

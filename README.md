@@ -9,7 +9,7 @@ Tab cycles through different ways of writing the same result.
 
 The window also works as a web page. This serves it at http://localhost:8080:
 
-    cargo install trunk --locked
+    cargo install trunk --version 0.22.3 --locked
     rustup target add wasm32-unknown-unknown
     cd gui && trunk serve --release
 
@@ -17,54 +17,70 @@ The window also works as a web page. This serves it at http://localhost:8080:
 
 Numbers can have units, as in `60 mph * 30 min to km`, `20 °C to °F` or `30 dBm to W`.
 Spaces show what a unit applies to: `1/2 m` is half a metre and `1 / 2m` is 1/(2 m).
+Radians are plain numbers and Hz is exactly `/s`, so write `50 turn/s to rad/s` for something that
+goes around 50 times a second.
 
 Type `help` at the prompt for keys and functions. The window has the same keys, and lists
 the functions and units under Reference. Its Simple and Advanced modes differ only in what
 is on show: anything can be typed in either. Right-click a key, or hold Shift, for what is
-written above it. It keeps its history and stored values when closed.
+written above it. Stop gives up on a calculation that is taking too long. It keeps its history
+and stored values when closed, including those from more than one window.
 
 ## How it works
 
-- `engine/src/parse.rs` reads text into an exact expression (`0.1` is 1/10).
-- `engine/src/quantity.rs` adds dimensions and kinds to numbers, and decides which can be
-  combined. Magnitudes are in base units, so nothing below it knows about units.
-- `engine/src/units.rs` lists the units and prefixes, and picks which to show.
-- `engine/src/session.rs` is what a frontend remembers between calculations: stored values
-  and which form and unit of the answer is shown. `cli` and `gui` are both built on it.
-- `engine/src/math.rs` reads a calculation or an answer as a layout of fractions, powers and
-  roots, for a frontend to draw. `gui/src/typeset.rs` draws it.
-- `gui/src/keypad.rs` lists the keys in each mode.
-- `gui/src/items.rs` lets the input be edited an item at a time, such as `floor(`.
-- `gui/src/menu.rs` is what pops up from keys that need a unit or a name.
-- `gui/src/worker.rs` runs calculations away from what draws the window. `gui/src/lane` has the
-  two ways of doing that: threads, and web workers for the page.
-- `gui/src/web.rs` starts the page in `gui/index.html`.
-- `engine/src/functions.rs` lists every function and constant, for the parser and for
-  frontends to build help or buttons from.
-- `engine/src/canon.rs` reduces it to a sum of products of irreducible parts. This decides
-  most equalities outright, including whether a divisor is zero.
-- `engine/src/forms.rs` and `rules.egg` use egglog to find other ways of writing the value.
-  "Simplest" is the cost function in `forms.rs`: few symbols, short integers, no roots in
-  denominators.
-- `engine/src/numeric.rs` computes decimals with a proven error bound, and double-checks
-  every form before it is shown.
-- `engine/src/algebraic.rs` proves that combinations of roots and of cosines of fractions
-  of π are zero, by how small they could be if they weren't.
-- `engine/src/trig.rs` proves trigonometric identities by turning products of sines and
-  cosines into sums, which gives each value one standard form.
-- `engine/src/waves.rs` finds single functions equal to combinations of sines and cosines.
-- `engine/src/arctan.rs` handles asin, acos and atan, as angles of complex numbers.
-- `engine/src/hyperbolic.rs` writes powers of e as sinh, cosh and tanh where that is shorter.
-- `engine/src/logs.rs` proves relations between logarithms by undoing them a layer at a time.
-- `engine/src/congruence.rs` combines functions whose inputs are proved to be related, so
-  equal inputs always give equal results.
-- `engine/src/roots.rs` proves relations between roots by raising both sides to a power.
-- `engine/src/factor.rs` factors sums as polynomials.
-- `engine/src/denest.rs` simplifies roots inside roots, by solving for the simpler form.
-- `engine/src/field.rs` finds roots of sums of roots, such as ∛(∛2 − 1), and perfect powers.
-- `engine/src/cyclotomic.rs` does exact arithmetic with cosines of fractions of π.
-- `engine/src/views.rs` applies every rewriting rule to every part of a value, hands the
-  results to the egglog search together, and labels the forms that come out.
+The engine, in `engine/src`, in the order that a calculation goes through it:
+
+- `syntax.rs` turns text into a tree, which decides what divides what and what a unit applies
+  to. `eval.rs` works that out exactly (`0.1` is 1/10), and `math.rs` lays it out as fractions,
+  powers and roots for a frontend to draw.
+- `quantity.rs` adds dimensions and kinds to numbers, and decides which can be combined.
+  Magnitudes are in base units, so nothing below it knows about units. `units.rs` lists the
+  units and prefixes, and picks which to show.
+- `functions.rs` lists every function and constant, for the parser and for frontends to build
+  help or buttons from.
+- `canon/` reduces an expression to a sum of products of irreducible parts. This decides most
+  equalities outright, and `prove.rs` tries every proof on the rest, including whether a
+  divisor is zero.
+- `search.rs` applies every rewriting rule to every part of a value, and `forms.rs` and
+  `rules.egg` hand the results to egglog to find other ways of writing it. "Simplest" is the
+  cost function in `forms.rs`: few symbols, short integers, no roots in denominators.
+- `views.rs` labels the forms that come out, and writes the decimals.
+- `numeric/` computes decimals with a proven error bound, and double-checks every form before
+  it is shown.
+- `session.rs` is what a frontend remembers between calculations: stored values, and which
+  form and unit of the answer is shown. `cli` and `gui` are both built on it.
+- `stop.rs` lets a frontend give up on a calculation.
+
+The identities are in `engine/src/rules`:
+
+- `algebraic.rs` proves that combinations of roots and of cosines of fractions of π are zero,
+  by how small they could be if they weren't.
+- `trig.rs` proves trigonometric identities by turning products of sines and cosines into sums,
+  which gives each value one standard form.
+- `waves.rs` finds single functions equal to combinations of sines and cosines.
+- `arctan.rs` handles asin, acos and atan, as angles of complex numbers.
+- `hyperbolic.rs` writes powers of e as sinh, cosh and tanh where that is shorter.
+- `logs.rs` proves relations between logarithms by undoing them a layer at a time.
+- `roots.rs` proves relations between roots by raising both sides to a power.
+- `congruence.rs` combines functions whose inputs are proved to be related, so equal inputs
+  always give equal results.
+- `factor.rs` factors sums as polynomials.
+- `denest.rs` simplifies roots inside roots, by solving for the simpler form.
+- `field.rs` finds roots of sums of roots, such as ∛(∛2 − 1), and perfect powers.
+- `cyclotomic.rs` does exact arithmetic with cosines of fractions of π.
+
+The window, in `gui/src`:
+
+- `app/` is what is in it: the input (`editor.rs`), past calculations (`history.rs`), the
+  reference panel, and what is saved.
+- `items.rs` lets the input be edited an item at a time, such as `floor(`.
+- `keypad.rs` lists the keys in each mode, and `menu.rs` is what pops up from those that need a
+  unit or a name.
+- `typeset.rs` draws the layouts from `math.rs`.
+- `worker.rs` runs calculations away from what draws the window, so that it never freezes.
+  `lane.rs` does them in order, and starts again if one fails or is stopped.
+- `platform/` has what differs between a window and the web page in `gui/index.html`, such as
+  running calculations on a thread or in a web worker.
 
 Some mixtures of roots, powers and the like are exactly zero but can't be recognised as such.
 Dividing by one reports "can't determine" instead of guessing.

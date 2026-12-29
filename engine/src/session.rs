@@ -1,39 +1,44 @@
 //! What a frontend remembers between calculations: stored values, the last answer, and which
 //! of its forms and units is shown.
 
-use crate::{Answer, Error, Quantity, Vars, View};
+use crate::{Answer, Error, Form, Quantity, Vars, View};
+use std::collections::BTreeMap;
 
-const MAX_DIGITS: usize = 1000;
-const ANSWER: &str = "ans";
-const SIMPLEST: &str = "simplest";
-const DECIMAL: &str = "decimal";
+/// The most digits that can be asked for.
+pub const MAX_DIGITS: usize = 1000;
+/// What the last answer is stored as.
+pub const ANSWER: &str = "ans";
 
 #[derive(Clone, Debug)]
 pub struct Session {
     vars: Vars,
+    /// Saved values that couldn't be brought back, which are kept in case they can be later.
+    lost: BTreeMap<String, String>,
     digits: usize,
     /// Digits shown for the current answer, which `more_digits` can raise.
     shown: usize,
     answer: Option<Answer>,
     views: Vec<View>,
     current: usize,
-    /// The label of the form last chosen. Not every unit has every form, so this can differ
-    /// from the one shown.
-    wanted: &'static str,
+    /// The form last chosen. Not every unit has every form, so this can differ from the one
+    /// shown.
+    wanted: Form,
     /// Which of the answer's units is shown.
     unit: usize,
 }
 
 impl Session {
     pub fn new(digits: usize) -> Session {
+        let digits = digits.clamp(1, MAX_DIGITS);
         Session {
             vars: Vars::new(),
-            digits: digits.clamp(1, MAX_DIGITS),
+            lost: BTreeMap::new(),
+            digits,
             shown: digits,
             answer: None,
             views: vec![],
             current: 0,
-            wanted: SIMPLEST,
+            wanted: Form::Simplest,
             unit: 0,
         }
     }
@@ -44,7 +49,8 @@ impl Session {
             // One that can't be written down is left out rather than saved wrongly.
             Some(format!("{name}\t{}\n", value.saved().ok()?.join("\t")))
         };
-        self.vars.iter().filter_map(line).collect()
+        let lost = self.lost.iter().filter(|(name, _)| !self.vars.contains_key(*name)).map(|(_, line)| format!("{line}\n"));
+        self.vars.iter().filter_map(line).chain(lost).collect()
     }
 
     /// The names of the stored values, apart from `ans`.
@@ -57,7 +63,13 @@ impl Session {
         self.vars.contains_key(name).then(|| crate::evaluate(name, &self.vars).ok())?.map(|a| a.simplest())
     }
 
-    /// Brings back values that were saved. Returns the names of any that couldn't be.
+    /// Has `save` include these values without bringing them back.
+    pub fn set_aside(&mut self, saved: &str) {
+        self.lost.extend(saved.lines().zip(crate::saved_names(saved)).map(|(line, name)| (name.into(), line.into())));
+    }
+
+    /// Brings back values that were saved. Returns the names of any that couldn't be, which
+    /// are still saved the next time.
     pub fn restore(&mut self, saved: &str) -> Vec<String> {
         let mut lost = vec![];
         for line in saved.lines() {
@@ -69,7 +81,10 @@ impl Session {
             let value = <[&str; 3]>::try_from(rest).ok().filter(|_| free).and_then(|x| Quantity::restored(x).ok());
             match value {
                 Some(value) => drop(self.vars.insert(name.into(), value)),
-                None => lost.push(name.into()),
+                None => {
+                    self.set_aside(line);
+                    lost.push(name.into());
+                }
             }
         }
         lost
@@ -100,7 +115,7 @@ impl Session {
         self.views = answer.views(self.shown);
         self.answer = Some(answer);
         self.current = 0;
-        self.wanted = SIMPLEST;
+        self.wanted = Form::Simplest;
         self.unit = 0;
         Ok(())
     }
@@ -136,7 +151,7 @@ impl Session {
         let others = (0..answer.units().len()).filter(|i| *i != self.unit);
         let line = |i| {
             let views = answer.views_in(i, self.shown).ok()?;
-            let decimal = views.iter().find(|v| v.label == DECIMAL);
+            let decimal = views.iter().find(|v| v.form == Form::Decimal);
             Some(decimal.map_or(views[0].text.clone(), |d| format!("{} = {}", views[0].text, d.text)))
         };
         others.filter_map(line).collect()
@@ -162,10 +177,12 @@ impl Session {
     /// Shows a unit by its position in `units`, keeping to the same kind of form. Fails if
     /// the answer can't be shown in it, as 0 W can't be in dBm.
     pub fn select_unit(&mut self, unit: usize) -> Result<(), Error> {
-        let Some(answer) = self.answer.as_ref().filter(|a| unit < a.units().len()) else { return Ok(()) };
+        let Some(answer) = self.answer.as_ref().filter(|a| unit < a.units().len()) else {
+            return Err(Error::Units("there is no such unit to show".into()));
+        };
         let (views, value) = (answer.views_in(unit, self.shown)?, answer.quantity(unit)?);
         // With no decimal of its own, the simplest form is a whole number or a short decimal.
-        self.current = views.iter().position(|v| v.label == self.wanted).unwrap_or(0);
+        self.current = views.iter().position(|v| v.form == self.wanted).unwrap_or(0);
         (self.unit, self.views) = (unit, views);
         // Carry on from what is on screen.
         self.vars.insert(ANSWER.into(), value);
@@ -175,7 +192,7 @@ impl Session {
     /// Shows a form by its position in `views`.
     pub fn select_form(&mut self, form: usize) {
         if let Some(view) = self.views.get(form) {
-            (self.current, self.wanted) = (form, view.label);
+            (self.current, self.wanted) = (form, view.form);
         }
     }
 
@@ -193,14 +210,48 @@ impl Session {
         }
     }
 
+    /// The position of the view that shows digits. With no decimal of its own, the simplest
+    /// form is a whole number or a short decimal.
+    fn decimal_form(&self) -> Option<usize> {
+        self.views.iter().position(|v| v.form == Form::Decimal).or((!self.views.is_empty()).then_some(0))
+    }
+
+    /// The digits of the answer, to type in, if there are any.
+    pub fn decimal(&self) -> Option<&str> {
+        self.decimal_form().map(|i| self.views[i].input.as_str()).filter(|x| !x.is_empty())
+    }
+
+    /// Shows the decimal, or if that is what is shown, the simplest of the exact forms.
+    pub fn toggle_decimal(&mut self) {
+        let Some(decimal) = self.decimal_form() else { return };
+        let exact = |v: &View| v.is_exact() && ![Form::RepeatingDecimal, Form::PrimeFactors].contains(&v.form);
+        let other = || (0..self.views.len()).find(|i| *i != decimal && exact(&self.views[*i]));
+        let form = if self.current == decimal { other() } else { Some(decimal) };
+        form.into_iter().for_each(|form| self.select_form(form));
+    }
+
+    /// Whether there is a last answer, even if it is from before `save`.
+    pub fn has_answer(&self) -> bool {
+        self.vars.contains_key(ANSWER)
+    }
+
+    /// The units that the last answer can be converted to.
+    pub fn conversions(&self) -> Vec<String> {
+        match &self.answer {
+            Some(answer) => answer.conversions(),
+            None if self.has_answer() => crate::evaluate(ANSWER, &self.vars).map_or(vec![], |a| a.conversions()),
+            None => vec![],
+        }
+    }
+
     /// Doubles the decimal digits of the current answer and shows them.
     pub fn more_digits(&mut self) {
         let Some(answer) = &self.answer else { return };
         self.shown = (self.shown * 2).min(MAX_DIGITS);
         let Ok(views) = answer.views_in(self.unit, self.shown) else { return };
         self.views = views;
-        self.current = self.views.iter().position(|v| v.label == DECIMAL).unwrap_or(0);
-        self.wanted = DECIMAL;
+        self.current = self.decimal_form().unwrap_or(0);
+        self.wanted = Form::Decimal;
     }
 }
 
@@ -211,7 +262,7 @@ mod tests {
     /// What is shown, its label, and its position.
     fn status(s: &Session) -> Option<String> {
         let view = s.shown()?;
-        Some(format!("{} [{} {}/{}]", view.text, view.label, s.form() + 1, s.views().len()))
+        Some(format!("{} [{} {}/{}]", view.text, view.label(), s.form() + 1, s.views().len()))
     }
 
     fn labels(s: &mut Session, n: usize) -> Vec<String> {
@@ -225,6 +276,19 @@ mod tests {
     }
 
     #[test]
+    fn what_cannot_be_restored_is_kept() {
+        let mut s = Session::new(12);
+        s.enter("y = 60 mph").unwrap();
+        let saved = format!("{}x\tnonsense(\t\t\n", s.save());
+        let mut again = Session::new(12);
+        assert_eq!(again.restore(&saved), ["x"]);
+        assert_eq!((again.save(), again.names()), (saved, vec!["y"]));
+        assert!(again.has_answer() && again.conversions().contains(&"km/h".to_string()));
+        again.enter("x = 2").unwrap();
+        assert!(!again.save().contains("nonsense"));
+    }
+
+    #[test]
     fn tab_cycles_and_wraps() {
         let mut s = Session::new(12);
         let n = s.enter("sqrt(8) + 1/2").unwrap().len();
@@ -234,6 +298,27 @@ mod tests {
         assert_eq!(first_round, labels(&mut s, n));
         s.previous();
         assert_eq!(status(&s).unwrap(), first_round[n - 1]);
+    }
+
+    #[test]
+    fn switching_to_the_decimal_and_back() {
+        for (text, other) in
+            [("1/3", "0.333333333333…"), ("5/2", "2 1/2"), ("sqrt(2)", "1.41421356237…"), ("12", "12"), ("-1", "-1")]
+        {
+            let mut s = Session::new(12);
+            let first = s.enter(text).unwrap()[0].text.clone();
+            s.toggle_decimal();
+            assert_eq!(s.shown().unwrap().text, other, "{text}");
+            s.toggle_decimal();
+            assert_eq!(s.shown().unwrap().text, first, "{text}");
+        }
+        let mut s = Session::new(12);
+        s.toggle_decimal();
+        assert_eq!(s.decimal(), None);
+        s.enter("1/3 to %").unwrap();
+        assert_eq!(s.decimal(), Some("33.3333333333%"));
+        assert_eq!(s.conversions(), ["%", "ppm"]);
+        assert!(s.select_unit(9).is_err());
     }
 
     #[test]
@@ -319,11 +404,43 @@ mod tests {
     #[test]
     fn stored_values_can_be_saved() {
         let values = [
-            "3/4", "sqrt(2 + sqrt(3)) + pi^e", "-7/3 + ln(5)", "2^400 / 3", "1e-900", "root(5, 7) sin(1)", "cosh(sqrt(2))",
-            "5 km", "60 mph to km/h", "3 J/(kg K)", "sqrt(5 m)", "7 /s", "5 /s + 3 Hz", "4 Hz", "4 Bq", "2 Gy",
-            "20%", "1/3 to %", "asin(1/3)", "acos(1/3)^2", "asin(1/3) / (1 s)", "asin(1/3) / (1 s) to Hz", "30°", "5 N m",
-            "asin(1/3) / (1 s) to Hz to /s", "2 m * 3 rad", "-40 °F", "(1/3) °C", "5 Δ°C", "2 W to dBm", "3 dB/km",
-            "20 dB to amplitude_ratio", "7 semitone", "pH 7.4", "59 mV/ΔpH", "1 GiB", "atan(2) m",
+            "3/4",
+            "sqrt(2 + sqrt(3)) + pi^e",
+            "-7/3 + ln(5)",
+            "2^400 / 3",
+            "1e-900",
+            "root(5, 7) sin(1)",
+            "cosh(sqrt(2))",
+            "5 km",
+            "60 mph to km/h",
+            "3 J/(kg K)",
+            "sqrt(5 m)",
+            "7 /s",
+            "5 /s + 3 Hz",
+            "4 Hz",
+            "4 Bq",
+            "2 Gy",
+            "20%",
+            "1/3 to %",
+            "asin(1/3)",
+            "acos(1/3)^2",
+            "asin(1/3) / (1 s)",
+            "asin(1/3) / (1 s) to Hz",
+            "30°",
+            "5 N m",
+            "asin(1/3) / (1 s) to Hz to /s",
+            "2 m * 3 rad",
+            "-40 °F",
+            "(1/3) °C",
+            "5 Δ°C",
+            "2 W to dBm",
+            "3 dB/km",
+            "20 dB to amplitude_ratio",
+            "7 semitone",
+            "pH 7.4",
+            "59 mV/ΔpH",
+            "1 GiB",
+            "atan(2) m",
         ];
         for text in values {
             let mut s = Session::new(12);

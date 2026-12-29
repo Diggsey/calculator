@@ -1,9 +1,9 @@
-use engine::{Error, Vars, evaluate};
+use engine::{Error, Form, Vars, evaluate};
 
 /// The simplest form, but as a fraction rather than a mixed number or a decimal.
 fn shown(text: &str) -> String {
     let mut views = evaluate(text, &Vars::new()).unwrap_or_else(|e| panic!("{text}: {e}")).views(12);
-    let fraction = views.iter().position(|v| v.label == "fraction");
+    let fraction = views.iter().position(|v| v.form == Form::Fraction);
     views.swap_remove(fraction.unwrap_or(0)).text
 }
 
@@ -123,9 +123,7 @@ fn what_cannot_be_combined() {
 
 #[test]
 fn choosing_a_unit() {
-    let units = |text: &str| -> Vec<String> {
-        evaluate(text, &Vars::new()).unwrap().units().map(|u| u.to_string()).collect()
-    };
+    let units = |text: &str| -> Vec<String> { evaluate(text, &Vars::new()).unwrap().units().map(|u| u.to_string()).collect() };
     assert_eq!(units("5"), [""]);
     assert_eq!(units("5 cm")[..4], ["cm", "m", "km", "mm"]);
     assert!(units("5 kg * 2 m/s^2").contains(&"kg·m/s^2".into()));
@@ -149,7 +147,7 @@ fn every_form_reads_back() {
         let answer = evaluate(text, &none).unwrap();
         for unit in 0..answer.units().len() {
             for view in answer.views_in(unit, 12).unwrap() {
-                if ["decimal", "repeating decimal"].contains(&view.label) {
+                if [Form::Decimal, Form::RepeatingDecimal].contains(&view.form) {
                     continue;
                 }
                 let gap = format!("({}) - ({text})", view.text);
@@ -224,12 +222,21 @@ fn angles() {
 }
 
 #[test]
-fn cycles_are_turns() {
+fn hertz_are_per_second() {
     check(&[
-        ("1 Hz to rad/s", "2π rad/s"),
-        ("5 Hz to rpm", "300 rpm"),
-        ("60 rpm to Hz", "1 Hz"),
-        ("2pi rad/s to Hz", "1 Hz"),
+        ("2 to rad", "2 rad"),
+        ("2 /s to rad/s", "2 rad/s"),
+        ("2 Hz to rad/s", "2 rad/s"),
+        ("(2 Hz * 1 m) / (1 m) to rad/s", "2 rad/s"),
+        ("sqrt((2 Hz)^2) to rad/s", "2 rad/s"),
+        ("2 rad/s to Hz", "2 Hz"),
+        ("1 / (50 Hz) to ms", "20 ms"),
+        // Only a turn is 2π.
+        ("1 turn to rad", "2π rad"),
+        ("1 turn/s to rad/s", "2π rad/s"),
+        ("50 Hz * 1 turn to rad/s", "100π rad/s"),
+        ("60 rpm to turn/s", "1 turn/s"),
+        ("100pi rad/s / 1 turn to Hz", "50 Hz"),
         ("60 rpm * 1 min to turn", "60 turn"),
         ("1 rad/s to /s", "1 /s"),
     ]);
@@ -361,9 +368,23 @@ fn temperatures() {
         assert!(unit_error(text).contains("below absolute zero"), "{text}");
     }
     for text in [
-        "20 °C + 30 °C", "300 K - 20 °C", "20 °C + 5", "2 * 20 °C", "20 °C / 2", "2 * 1/2 °C", "-(20 °C)",
-        "abs(-5 °C)", "round(20.4 °C)", "sqrt(20 °C)", "20 °C mod 3 °C", "min(20 °C, 300 K)", "5 J/(kg °C)",
-        "5 Δ°C to °C", "20 °C to Δ°C", "20 °C to J", "mean(20 °C, 5 K)",
+        "20 °C + 30 °C",
+        "300 K - 20 °C",
+        "20 °C + 5",
+        "2 * 20 °C",
+        "20 °C / 2",
+        "2 * 1/2 °C",
+        "-(20 °C)",
+        "abs(-5 °C)",
+        "round(20.4 °C)",
+        "sqrt(20 °C)",
+        "20 °C mod 3 °C",
+        "min(20 °C, 300 K)",
+        "5 J/(kg °C)",
+        "5 Δ°C to °C",
+        "20 °C to Δ°C",
+        "20 °C to J",
+        "mean(20 °C, 5 K)",
     ] {
         unit_error(text);
     }
@@ -401,8 +422,17 @@ fn gains() {
         ("5 V * (20 dB to amplitude_ratio)", "50 V"),
     ]);
     for text in [
-        "3 dB * 3 dB", "(3 dB)^2", "5 dB^2", "sqrt(3 dB)", "exp(3 dB)", "ln(20 dB)", "3 dB + 1", "100 to dB",
-        "20 dB to %", "0 power_ratio to dB", "2 power_ratio + 3 amplitude_ratio",
+        "3 dB * 3 dB",
+        "(3 dB)^2",
+        "5 dB^2",
+        "sqrt(3 dB)",
+        "exp(3 dB)",
+        "ln(20 dB)",
+        "3 dB + 1",
+        "100 to dB",
+        "20 dB to %",
+        "0 power_ratio to dB",
+        "2 power_ratio + 3 amplitude_ratio",
     ] {
         unit_error(text);
     }
@@ -425,8 +455,18 @@ fn levels() {
         ("mean(10 dBm, 20 dBm)", "15 dBm"),
     ]);
     for text in [
-        "30 dBm + 30 dBm", "30 dBm + 1 W", "30 dBm to V", "30 dBm to dBV", "30 dBm - 3 dBV", "30 dBm to dB",
-        "3 dB to dBm", "0 W to dBm", "-1 W to dBm", "2 * 30 dBm", "-174 dBm/Hz", "20 °C + 3 dB",
+        "30 dBm + 30 dBm",
+        "30 dBm + 1 W",
+        "30 dBm to V",
+        "30 dBm to dBV",
+        "30 dBm - 3 dBV",
+        "30 dBm to dB",
+        "3 dB to dBm",
+        "0 W to dBm",
+        "-1 W to dBm",
+        "2 * 30 dBm",
+        "-174 dBm/Hz",
+        "20 °C + 3 dB",
     ] {
         unit_error(text);
     }
@@ -448,8 +488,15 @@ fn intervals() {
         ("20 dB/decade to dB/octave to dB/decade", "20 dB/decade"),
     ]);
     for text in [
-        "1 octave * 1 octave", "1 octave + 3 dB", "1 octave + 1", "0 to octave", "100 power_ratio to octave",
-        "2 power_ratio to frequency_ratio", "1 octave to %", "1 octave to Hz", "440 Hz + 1 octave",
+        "1 octave * 1 octave",
+        "1 octave + 3 dB",
+        "1 octave + 1",
+        "0 to octave",
+        "100 power_ratio to octave",
+        "2 power_ratio to frequency_ratio",
+        "1 octave to %",
+        "1 octave to Hz",
+        "440 Hz + 1 octave",
     ] {
         unit_error(text);
     }
@@ -485,9 +532,34 @@ fn acidity() {
 fn everything_shown_can_be_read_back() {
     let none = Vars::new();
     for start in [
-        "sqrt(2)/3 to %", "2^(1/4) to %", "3 semitone to frequency_ratio", "asin(1/3) to deg", "asin(1/3)", "acos(1/3)^2", "asin(1/3) / (1 s) to Hz",
-        "asin(1/3) m", "atan(2) / (3 kg s) to /(kg s)", "-1/3 m", "7/6", "1/3 to %", "1/7e9 rad", "(1/7e9) °C", "1e30/7", "-60 mph to km/h", "(1 - sqrt(2)) °C",
-        "2 W to dBm", "(2 pi) °C", "(-sqrt(2)) °C", "(1/3e9) °C", "(-7/3) °F", "(1/3) pH", "2^(1/3) km/h", "3 dB to power_ratio", "20 dB/decade", "5 Hz", "7 MB/s",
+        "sqrt(2)/3 to %",
+        "2^(1/4) to %",
+        "3 semitone to frequency_ratio",
+        "asin(1/3) to deg",
+        "asin(1/3)",
+        "acos(1/3)^2",
+        "asin(1/3) / (1 s) to Hz",
+        "asin(1/3) m",
+        "atan(2) / (3 kg s) to /(kg s)",
+        "-1/3 m",
+        "7/6",
+        "1/3 to %",
+        "1/7e9 rad",
+        "(1/7e9) °C",
+        "1e30/7",
+        "-60 mph to km/h",
+        "(1 - sqrt(2)) °C",
+        "2 W to dBm",
+        "(2 pi) °C",
+        "(-sqrt(2)) °C",
+        "(1/3e9) °C",
+        "(-7/3) °F",
+        "(1/3) pH",
+        "2^(1/3) km/h",
+        "3 dB to power_ratio",
+        "20 dB/decade",
+        "5 Hz",
+        "7 MB/s",
     ] {
         let answer = evaluate(start, &none).unwrap_or_else(|e| panic!("{start}: {e}"));
         let unit = answer.units().next().unwrap().to_string();
@@ -561,7 +633,7 @@ fn short_decimals() {
         assert_eq!(evaluate(text, &Vars::new()).unwrap().simplest(), want, "{text}");
     }
     let labels = |text: &str| -> Vec<_> {
-        evaluate(text, &Vars::new()).unwrap().views(12).into_iter().map(|v| (v.label, v.number)).collect()
+        evaluate(text, &Vars::new()).unwrap().views(12).into_iter().map(|v| (v.label(), v.number)).collect()
     };
     let owned = |views: &[(&'static str, &str)]| -> Vec<_> { views.iter().map(|(a, b)| (*a, b.to_string())).collect() };
     assert_eq!(labels("5/2"), owned(&[("simplest", "2.5"), ("mixed number", "2 1/2"), ("fraction", "5/2")]));
@@ -648,9 +720,9 @@ fn division_goes_before_a_unit() {
         ("3 * 1/2 m", "(3/2) m"),
         ("pi/2 rad", "90°"),
         ("sqrt(2)/2 m", "(sqrt(2)/2) m"),
-        ("7 mod 4/5 m", "(3/5) m"),
+        ("(7 mod 4)/5 m", "(3/5) m"),
         ("3 m + 1/2 m", "(7/2) m"),
-        // Once there is a unit, the next goes with the number beside it.
+        // A unit goes with the number before it.
         ("10 m / 2 s", "5 m/s"),
         ("1/2 m / 3 s", "(1/6) m/s"),
         ("60 km * 2 / 5 h", "24 km/h"),
@@ -659,7 +731,14 @@ fn division_goes_before_a_unit() {
         ("sqrt(4 m^2) / 2 s", "1 m/s"),
         ("6/s/2 m", "3/(s m)"),
         ("1/(2 m)", "0.5 /m"),
-        // Whichever is written closer goes first.
+        ("60 km/h * 1/2 h", "30 km"),
+        ("5 N * 1/2 m", "2.5 J"),
+        ("60 J / 2 kg / K", "30 J/(kg K)"),
+        ("100 m / 5 s * kg", "20 m kg/s"),
+        ("100 m / 5 s / kg", "20 m/(s kg)"),
+        ("10 km / 2 m/s", "5000 s"),
+        ("1 / 2 m", "1/(2 m)"),
+        // Things written together stay together.
         ("1 / 2m", "1/(2 m)"),
         ("1 / 2m/s", "1/(2 m/s)"),
         ("6 / 2/3 * 1 m", "1 m"),
@@ -673,6 +752,13 @@ fn division_goes_before_a_unit() {
         ("10 m/2 s", "5 m/s"),
         ("10m/2s", "5 m/s"),
         ("1 / 2 pi", "pi/2"),
+        ("1 / 2pi", "1/(2 pi)"),
+        ("1 / 2x", "1/2"),
+        ("6 / 2(1 + 2)", "1"),
+        ("2pi/3 m", "(2 pi/3) m"),
+        ("6 / 2/3", "1"),
+        ("7 mod 4/3", "1"),
+        ("1 / 5%^2", "400"),
         ("360 / 2°/s", "360/(2 °/s)"),
         ("100/5 %", "20%"),
         ("100 / 5%", "2000"),
@@ -681,12 +767,49 @@ fn division_goes_before_a_unit() {
     ] {
         check(text, same, "1");
     }
-    for text in ["1/2°", "1/2%", "100/5%", "1/2°/s", "1/2m", "1 / 2 m", "1 /2 m", "1/ 2 m", "1/2/3m", "1 / 2/3 m", "1 / 2 %", "1/2°C", "3 + 1 / 2 m", "1/2km/h", "1 / x s", "x/2s"] {
+    for text in [
+        "1/2°",
+        "1/2%",
+        "100/5%",
+        "1/2°/s",
+        "1/2m",
+        "1/2/3m",
+        "1 / 2/3 m",
+        "7 mod 4/5 m",
+        "1/2°C",
+        "1/2km/h",
+        "x/2s",
+        "1/2pi",
+        "1/2x",
+        "6/2(1 + 2)",
+    ] {
         let e = evaluate(text, &vars("3")).err().unwrap_or_else(|| panic!("{text} was accepted")).to_string();
         assert!(e.starts_with("it isn't clear what "), "{text}: {e}");
     }
-    // A stored value counts as what it is.
-    check("x / 10 s", "10 m/s", "100 m");
-    check("x/10 s", "10 s", "100");
+    // What is stored makes no difference to how it is read.
+    for (x, over, whole) in [("100 m", "10 m/s", "10 m s"), ("100", "10 /s", "10 s")] {
+        check("x / 10 s", over, x);
+        check("x/10 s", whole, x);
+    }
     assert_eq!(evaluate("1/2 °C to K", &Vars::new()).unwrap().simplest(), "273.65 K");
+}
+
+#[test]
+fn abbreviations_that_are_not_units() {
+    let error = |text: &str| evaluate(text, &Vars::new()).unwrap_err().to_string();
+    assert_eq!(error("2 pt"), "there is more than one 'pt': use pt_uk or pt_us");
+    assert_eq!(error("2 gal"), "there is more than one 'gal': use gal_uk or gal_us");
+    assert!(error("3 ct").contains("ct"));
+    assert_eq!(evaluate("3 Mt to kg", &Vars::new()).unwrap().simplest(), "3000000000 kg");
+}
+
+#[test]
+fn every_form_reads_back_in_its_unit() {
+    for text in ["asin(1/3) ln(1234567)", "asin(1/3) ln(5) to °", "1e6 J * (ln(2) m/s)", "asin(1/3) sqrt(2) / (1 s)"] {
+        let answer = evaluate(text, &Vars::new()).unwrap();
+        for view in answer.views(12).iter().filter(|v| v.is_exact()) {
+            let again = evaluate(&format!("({}) / ({text})", view.input), &Vars::new());
+            assert_eq!(again.unwrap_or_else(|e| panic!("{}: {e}", view.input)).simplest(), "1", "{text} as {}", view.input);
+        }
+    }
 }

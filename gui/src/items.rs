@@ -2,13 +2,29 @@
 //! cursor and is deleted at once. Positions are in characters.
 
 use engine::functions::{CONSTANTS, FUNCTIONS};
-use engine::units::Unit;
+use engine::units::{self, Unit};
+use engine::{in_name, is_raised, number_length};
 use std::ops::Range;
 
-/// Types ×10 to a power, straight after a number.
-pub const EXPONENT: &str = "E";
 /// Stands for something that hasn't been typed yet.
 pub const BLANK: char = '□';
+
+/// Something to type. How it is written depends on what is around it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Insert<'a> {
+    /// Each `□` is something to fill in. Something selected goes in the first.
+    Text(&'a str),
+    /// Goes after a value, such as `!`.
+    After(&'a str),
+    /// Makes a value the power of this, such as `10^`.
+    Raise(&'a str),
+    /// ×10 to a power, straight after a number.
+    Exponent,
+    /// A unit for a value.
+    Unit(&'a str),
+    /// A unit to divide a value by.
+    Per(&'a str),
+}
 
 /// The next blank after a position, or the one before it, going around from the end.
 pub fn next_blank(text: &str, at: usize, forwards: bool) -> Option<usize> {
@@ -30,35 +46,12 @@ pub fn remove_blank(text: &str, at: usize) -> Option<(String, usize)> {
         return Some((after, item.start));
     }
     if before.ends_with('^') {
-        let start = if before.ends_with("10^") { at - 3 } else { at - 1 };
+        // All of 10^, but not the end of 210^ or 3.10^.
+        let ten = before.strip_suffix("10^").is_some_and(|x| !x.ends_with(|c: char| c.is_ascii_digit() || c == '.'));
+        let start = if ten { at - 3 } else { at - 1 };
         return Some((chars[..start].iter().chain(&chars[at + 1..]).collect(), start));
     }
     before.ends_with(", ").then(|| (text.into(), at - 2))
-}
-
-fn in_name(c: char) -> bool {
-    // As in the engine, where π is always a name of its own.
-    (c.is_alphanumeric() && !raised(c) || c == '_') && c != 'π'
-}
-
-fn raised(c: char) -> bool {
-    "⁻⁰¹²³⁴⁵⁶⁷⁸⁹".contains(c)
-}
-
-/// The length of the number that this starts with.
-fn number(chars: &[char]) -> usize {
-    let digits = |from: usize| chars[from..].iter().take_while(|c| c.is_ascii_digit()).count();
-    let mut n = digits(0);
-    if chars.get(n) == Some(&'.') {
-        n += 1 + digits(n + 1);
-    }
-    if n > 0 && matches!(chars.get(n), Some('e' | 'E')) {
-        let sign = matches!(chars.get(n + 1), Some('+' | '-')) as usize;
-        if n + 1 + sign <= chars.len() && digits(n + 1 + sign) > 0 {
-            n += 1 + sign + digits(n + 1 + sign);
-        }
-    }
-    n
 }
 
 /// Everything of more than one character that is a single item.
@@ -67,7 +60,7 @@ fn items(chars: &[char]) -> Vec<Range<usize>> {
     let mut i = 0;
     while i < chars.len() {
         let rest = &chars[i..];
-        let length = number(rest);
+        let length = number_length(rest);
         if length > 0 {
             i += length;
             continue;
@@ -161,12 +154,12 @@ enum End {
 fn end(text: &str) -> End {
     let chars: Vec<char> = text.chars().collect();
     let Some(last) = chars.last() else { return End::Other };
-    if raised(*last) {
+    if is_raised(*last) {
         return End::Raised;
     }
     let mut i = 0;
     while i < chars.len() {
-        let length = number(&chars[i..]);
+        let length = number_length(&chars[i..]);
         if length > 0 {
             i += length;
             match &chars[i..] {
@@ -192,29 +185,8 @@ fn between(left: &str, right: &str) -> &'static str {
     }
 }
 
-/// Units are typed with a space before them, but not after as an operator has.
-fn is_unit(key: &str) -> bool {
-    key.starts_with(' ') && !key.ends_with(' ')
-}
-
-/// Dividing by a unit, and not only a division sign.
-pub fn is_per(key: &str) -> bool {
-    key.len() > 1 && key.starts_with('/')
-}
-
 /// Where the units that something is divided by start, as in 60/s or 5 J/(kg K).
 fn divisors(chars: &[char]) -> usize {
-    let is_unit = |text: &[char]| {
-        let text: String = text.iter().collect();
-        let text = text.trim();
-        let inside = text.strip_prefix('(').and_then(|t| t.strip_suffix(')')).unwrap_or(text);
-        let mut units = inside.split([' ', '/', '·', '*']).filter(|u| !u.is_empty()).peekable();
-        units.peek().is_some()
-            && units.all(|u| {
-                let power = |c: char| raised(c) || c.is_ascii_digit() || c == '^';
-                Unit::named(u.trim_end_matches(power)).is_some()
-            })
-    };
     let mut start = chars.len();
     loop {
         // The last division that isn't inside brackets.
@@ -223,7 +195,7 @@ fn divisors(chars: &[char]) -> usize {
             depth += (*c == ')') as i32 - (*c == '(') as i32;
             depth == 0 && *c == '/'
         });
-        let Some(slash) = slash.filter(|i| is_unit(&chars[i + 1..start])) else { return start };
+        let Some(slash) = slash.filter(|i| units::is_unit(&chars[i + 1..start].iter().collect::<String>())) else { return start };
         start = slash;
         while start > 0 && chars[start - 1] == ' ' {
             start -= 1;
@@ -233,75 +205,77 @@ fn divisors(chars: &[char]) -> usize {
 
 /// Multiplies by a unit when what is there already is divided by one, so that adding m to 60/s
 /// makes 60 m/s and not 60/(s m). A 1 that is only there to be divided goes, if it is `implied`.
-pub fn multiply(before: &str, key: &str, implied: bool) -> Option<String> {
+pub fn multiply(before: &str, insert: Insert, implied: bool) -> Option<String> {
+    let Insert::Unit(unit) = insert else { return None };
     let chars: Vec<char> = before.trim_end().chars().collect();
     let start = divisors(&chars);
-    if !is_unit(key) || start == chars.len() || start == 0 {
+    if start == chars.len() || start == 0 {
         return None;
     }
     let (value, divisors) = (chars[..start].iter().collect::<String>(), chars[start..].iter().collect::<String>());
     if let Some(rest) = value.strip_suffix('1').filter(|_| implied) {
-        return Some(format!("{rest}{}{divisors}", typed(rest, key, "")));
+        return Some(format!("{rest}{}{divisors}", typed(rest, insert, "")));
     }
-    // After a division it might only multiply what that is by, as in 10 m / 2. In 1/2 it
-    // multiplies all of it, if that is written without spaces.
+    // It only applies to what is just before it if there is a division with spaces, as in
+    // 10 / 2, or of something with a unit already, or a remainder.
     let mut depth = 0;
     let term = chars[..start].iter().rev().take_while(|c| {
         depth += (**c == ')') as i32 - (**c == '(') as i32;
         depth > 0 || depth == 0 && !"+-−,=".contains(**c)
     });
     let term: String = term.collect::<Vec<_>>().into_iter().rev().collect();
-    let mut depth = 0;
-    let divided = term.chars().any(|c| {
-        depth += (c == '(') as i32 - (c == ')') as i32;
-        depth == 0 && "/÷".contains(c)
-    });
-    let plain = term.split(|c: char| !in_name(c)).filter(|w| w.starts_with(char::is_alphabetic));
-    let plain = plain.into_iter().all(|w| CONSTANTS.iter().any(|c| c.name == w));
-    let loose = term.contains(" /") || term.contains("/ ");
-    if divided && (!plain || loose) || term.contains(" mod ") {
-        return Some(format!("{} *{key}", before.trim_end()));
+    let has_unit = |text: &str| text.split(|c| !in_name(c)).any(|word| Unit::named(word).is_some());
+    let measured = term.split_once(['/', '÷']).is_some_and(|(top, _)| has_unit(top));
+    if measured || [" /", "/ ", " ÷", "÷ ", " mod "].iter().any(|x| term.contains(x)) {
+        return Some(format!("{} *{}", before.trim_end(), units::typed(unit)));
     }
-    Some(format!("{value}{}{divisors}", typed(&value, key, "")))
+    Some(format!("{value}{}{divisors}", typed(&value, insert, "")))
 }
 
-/// What to type for a key, so that it is an item of its own wherever the cursor is.
-pub fn typed(before: &str, key: &str, after: &str) -> String {
+/// What to type, so that it is an item of its own wherever the cursor is.
+pub fn typed(before: &str, insert: Insert, after: &str) -> String {
     let left = end(before);
-    let digit = key.len() == 1 && (key == "." || key.starts_with(|c: char| c.is_ascii_digit()));
-    // The space before a unit is only wanted after a number or the like.
-    let key = if is_unit(key) && (before.is_empty() || before.ends_with([' ', '(', '/'])) { key.trim_start() } else { key };
-    // Dividing by a unit needs something to divide.
-    let key = match before.trim_end().chars().last() {
-        Some(c) if !"+-−*×·/÷^(,=".contains(c) => key.to_string(),
-        _ if is_per(key) => format!("1{key}"),
-        _ => key.to_string(),
-    };
-    let key = match (key.as_str(), &left) {
-        (EXPONENT, End::Number) => return key,
-        (EXPONENT, _) => "10^",
+    let text = match insert {
+        Insert::Exponent if left == End::Number => return "E".into(),
+        Insert::Exponent => "10^".into(),
         // The sign of the power.
-        (" - ", End::Exponent) => return "-".into(),
-        (" + ", End::Exponent) => return "+".into(),
-        ("²", End::Raised) => "^(2)",
-        ("³", End::Raised) => "^(3)",
-        ("⁻¹", End::Raised) => "^(-1)",
-        _ => &key,
+        Insert::Text(" - ") if left == End::Exponent => return "-".into(),
+        Insert::Text(" + ") if left == End::Exponent => return "+".into(),
+        Insert::Text(text) => text.into(),
+        Insert::Raise(text) => format!("{text}{BLANK}"),
+        Insert::After(power) => match (power, &left) {
+            ("²", End::Raised) => "^(2)".into(),
+            ("³", End::Raised) => "^(3)".into(),
+            ("⁻¹", End::Raised) => "^(-1)".into(),
+            _ => power.into(),
+        },
+        // The space is only wanted after a number or the like.
+        Insert::Unit(unit) if before.is_empty() || before.ends_with([' ', '(', '/']) => units::typed(unit).trim_start().into(),
+        Insert::Unit(unit) => units::typed(unit),
+        Insert::Per(unit) => {
+            let something = before.trim_end().chars().last().is_some_and(|c| !"+-−*×·/÷^(,=".contains(c));
+            format!("{}{}", if something { "" } else { "1" }, per(unit))
+        }
     };
-    let apart = if left == End::Number && !digit && key.starts_with(|c: char| c.is_ascii_digit()) {
+    let digit = text.len() == 1 && text.starts_with(|c: char| c.is_ascii_digit() || c == '.');
+    let apart = if left == End::Number && !digit && text.starts_with(|c: char| c.is_ascii_digit()) {
         " * "
     } else {
-        between(before, key)
+        between(before, &text)
     };
     // Digits go into the number they are next to.
-    let then = if digit { "" } else { between(key, after) };
-    format!("{apart}{key}{then}")
+    let then = if digit { "" } else { between(&text, after) };
+    format!("{apart}{text}{then}")
+}
+
+fn per(unit: &str) -> String {
+    units::divided_by(unit).unwrap_or_else(|| format!("/{unit}"))
 }
 
 /// Whether something can have a power after it, or be a factor, without brackets.
 fn is_simple(text: &str) -> bool {
     let chars: Vec<char> = text.chars().collect();
-    if number(&chars) == chars.len() || chars == [BLANK] {
+    if number_length(&chars) == chars.len() || chars == [BLANK] {
         return true;
     }
     // A name, or something in brackets that may have one before it.
@@ -314,18 +288,26 @@ fn is_simple(text: &str) -> bool {
     name == chars.len() || (chars[name] == '(' && closed == Some(chars.len() - name - 1))
 }
 
-/// What goes on either side of the selection for a key that works on it. `None` for one that
+/// What goes on either side of the selection for something that works on it. `None` for what
 /// replaces it.
-pub fn wrap(before: &str, selected: &str, key: &str, after: &str) -> Option<(String, String)> {
-    let bracket = |left: &str, right: &str| if is_simple(selected) { (left.into(), right.into()) } else { (format!("{left}("), format!("){right}")) };
-    let (left, right): (String, String) = match key {
-        "(" => ("(".into(), ")".into()),
-        "²" | "³" | "⁻¹" | "!" | "^□" | "%" => bracket("", key),
-        "10^□" => bracket("10^", ""),
-        _ if is_unit(key) || is_per(key) || key == "°" => bracket("", key),
-        _ => key.split_once(BLANK).map(|(left, right)| (left.into(), right.into()))?,
+pub fn wrap(before: &str, selected: &str, insert: Insert, after: &str) -> Option<(String, String)> {
+    let bracket = |left: &str, right: &str| {
+        if is_simple(selected) { (left.into(), right.into()) } else { (format!("{left}("), format!("){right}")) }
     };
-    let apart = if end(before) == End::Number && left.starts_with(|c: char| c.is_ascii_digit()) { " * " } else { between(before, &left) };
+    let (left, right): (String, String) = match insert {
+        Insert::Text("(") => ("(".into(), ")".into()),
+        Insert::After(text) => bracket("", text),
+        Insert::Raise(text) => bracket(text, ""),
+        Insert::Unit(unit) => match units::typed(unit) {
+            text if text.starts_with(' ') => bracket("", &text),
+            text => bracket(&text, ""),
+        },
+        Insert::Per(unit) => bracket("", &per(unit)),
+        Insert::Text(text) => text.split_once(BLANK).map(|(left, right)| (left.into(), right.into()))?,
+        Insert::Exponent => return None,
+    };
+    let apart =
+        if end(before) == End::Number && left.starts_with(|c: char| c.is_ascii_digit()) { " * " } else { between(before, &left) };
     let then = between(&right, after);
     Some((format!("{apart}{left}"), right + then))
 }
@@ -334,9 +316,23 @@ pub fn wrap(before: &str, selected: &str, key: &str, after: &str) -> Option<(Str
 mod tests {
     use super::*;
 
+    /// What a key types, going by how it is written here.
+    fn key(text: &str) -> Insert<'_> {
+        match text {
+            "E" => Insert::Exponent,
+            "10^□" => Insert::Raise("10^"),
+            "²" | "³" | "⁻¹" | "!" | "%" | "^□" => Insert::After(text),
+            _ => match (text.strip_prefix(' '), text.strip_prefix('/')) {
+                (Some(unit), _) if !unit.ends_with(' ') => Insert::Unit(unit),
+                (_, Some(unit)) if !unit.is_empty() => Insert::Per(unit.trim_matches(['(', ')'])),
+                _ => Insert::Text(text),
+            },
+        }
+    }
+
     fn press(keys: &[&str]) -> String {
-        keys.iter().fold(String::new(), |text, key| {
-            let new = typed(&text, key, "").replace(BLANK, "");
+        keys.iter().fold(String::new(), |text, k| {
+            let new = typed(&text, key(k), "").replace(BLANK, "");
             text + &new
         })
     }
@@ -371,15 +367,15 @@ mod tests {
         ] {
             assert_eq!(press(keys), want);
         }
-        assert_eq!(typed("", "e", "5"), "e ");
-        assert_eq!(typed("1", "2", "3"), "2");
-        assert_eq!(typed("", "3", "π"), "3");
-        assert_eq!(typed("2 * ", "sin(□)", "π"), "sin(□)");
+        assert_eq!(typed("", key("e"), "5"), "e ");
+        assert_eq!(typed("1", key("2"), "3"), "2");
+        assert_eq!(typed("", key("3"), "π"), "3");
+        assert_eq!(typed("2 * ", key("sin(□)"), "π"), "sin(□)");
     }
 
     #[test]
     fn wrapping() {
-        for (before, selected, key, after, want) in [
+        for (before, selected, insert, after, want) in [
             ("1 + ", "2 / 3", "floor(□)", " * 4", "1 + floor(2 / 3) * 4"),
             ("", "8", "root(□, □)", "", "root(8, □)"),
             ("", "1 + 2", "²", "", "(1 + 2)²"),
@@ -398,12 +394,12 @@ mod tests {
             ("", "1 + 2", "/h", "", "(1 + 2)/h"),
             ("", "|2|", "sqrt(□)", "", "sqrt(|2|)"),
         ] {
-            let (left, right) = wrap(before, selected, key, after).unwrap();
+            let (left, right) = wrap(before, selected, key(insert), after).unwrap();
             let got = format!("{before}{left}{selected}{right}{after}");
-            assert_eq!(got, want, "{key}");
+            assert_eq!(got, want, "{insert}");
         }
-        for key in ["7", " + ", "π", "ans", "", ")"] {
-            assert_eq!(wrap("", "1 + 2", key, ""), None, "{key}");
+        for text in ["7", " + ", "π", "ans", "", ")"] {
+            assert_eq!(wrap("", "1 + 2", key(text), ""), None, "{text}");
         }
     }
 
@@ -437,7 +433,7 @@ mod tests {
 
     #[test]
     fn multiplying_what_is_divided() {
-        for (before, key, want) in [
+        for (before, unit, want) in [
             ("60/s", " m", "60 m/s"),
             ("1/s", " m", "1 m/s"),
             ("60 km / h", " s", "60 km s / h"),
@@ -447,26 +443,27 @@ mod tests {
             ("2 + sin(1/2)/s", " m", "2 + sin(1/2) m/s"),
             ("1/2/s", " m", "1/2 m/s"),
             ("10 kg/2/s", " m", "10 kg/2/s * m"),
+            ("1 / 2/s", " mol", "1 / 2/s * mol"),
             ("pi/2/s", " m", "pi/2 m/s"),
             ("1 / 2/s", " m", "1 / 2/s * m"),
             ("1/3 + 2/s", " m", "1/3 + 2 m/s"),
             ("(1/2)/s", " m", "(1/2) m/s"),
         ] {
-            let got = multiply(before, key, false).unwrap();
+            let got = multiply(before, key(unit), false).unwrap();
             assert_eq!(got, want);
             // It is what multiplying by it comes to.
             let value = |text: &str| engine::evaluate(text, &Default::default()).unwrap().simplest();
             if !before.contains(" + ") {
-                assert_eq!(value(&format!("({got}) / (({before}) * (1{key}))")), "1", "{got}");
+                assert_eq!(value(&format!("({got}) / (({before}) * (1{unit}))")), "1", "{got}");
             }
         }
         for (before, want) in [("1/s", "m/s"), ("2 + 1/s", "2 + m/s"), ("1/s/s", "m/s/s")] {
-            assert_eq!(multiply(before, " m", true).unwrap(), want);
+            assert_eq!(multiply(before, key(" m"), true).unwrap(), want);
         }
         for before in ["", "60", "60 km", "60/2", "60 / ", "x/y", "60/s + 1"] {
-            assert_eq!(multiply(before, " m", false), None, "{before}");
+            assert_eq!(multiply(before, key(" m"), false), None, "{before}");
         }
-        assert_eq!(multiply("60/s", "/h", false), None);
+        assert_eq!(multiply("60/s", key("/h"), false), None);
     }
 
     #[test]
@@ -481,6 +478,8 @@ mod tests {
             ("root(□, 3)", 5, Some(("□, 3", 0))),
             ("x^□ + 1", 2, Some(("x + 1", 1))),
             ("2 * 10^□", 7, Some(("2 * ", 4))),
+            ("210^□", 4, Some(("210", 3))),
+            ("3.10^□", 5, Some(("3.10", 4))),
             ("1 + □", 4, None),
         ] {
             assert_eq!(remove_blank(text, at), want.map(|(text, at)| (text.to_string(), at)), "{text}");

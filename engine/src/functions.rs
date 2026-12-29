@@ -17,6 +17,8 @@ type Res<T> = Result<T, Error>;
 
 /// The most numbers multiplied together for a factorial or the like.
 const MAX_FACTORS: u64 = 3_000;
+/// The longest that such a product can be, in bits.
+const MAX_PRODUCT_BITS: u64 = 200_000;
 /// The most decimal places to round to, on either side of the point.
 const MAX_PLACES: i64 = 1_000;
 
@@ -30,6 +32,42 @@ pub struct Function {
     /// The fewest and the most arguments.
     pub arguments: (usize, usize),
     build: fn(&[Expr]) -> Res<Expr>,
+    units: Units,
+    pub(crate) drawn: Drawn,
+}
+
+/// What a function makes of the units of its arguments.
+#[derive(Clone, Copy)]
+enum Units {
+    /// It only works on plain numbers.
+    Plain,
+    TakesAngle,
+    GivesAngle,
+    /// A root of the first argument: this one, or as given by the second argument.
+    Root(Option<i64>),
+    /// All of its arguments have to match, and it gives something like them. `verb` is what
+    /// it does to them. Readings such as 20 °C may be allowed as well as amounts.
+    Same {
+        verb: &'static str,
+        readings: bool,
+    },
+    /// It gives a plain number whatever the units are.
+    Ignored,
+    Remainder,
+    /// The result would depend on which unit was used.
+    Unclear,
+}
+
+/// How a function is written in mathematics.
+#[derive(Clone, Copy)]
+pub(crate) enum Drawn {
+    /// By its name, with brackets.
+    Call,
+    /// A root sign, with this in the crook of it.
+    Root(Option<&'static str>),
+    /// A root sign, with the second argument in the crook of it.
+    NthRoot,
+    Bars,
 }
 
 pub struct Constant {
@@ -50,44 +88,46 @@ macro_rules! function {
             about: $about,
             arguments: ($least, $most),
             build: $build,
+            units: Units::Plain,
+            drawn: Drawn::Call,
         }
     };
 }
 
 #[rustfmt::skip]
 pub const FUNCTIONS: &[Function] = &[
-    function!("sqrt(x)", "square root", "sqrt", 1, 1, |a| Ok(a[0].clone().powq(ratio(1, 2)))),
-    function!("cbrt(x)", "cube root", "cbrt", 1, 1, |a| Ok(a[0].clone().powq(ratio(1, 3)))),
-    function!("root(x, n)", "nth root", "root", 2, 2, |a| Ok(a[0].clone().pow(inverse(&a[1])))),
+    function!("sqrt(x)", "square root", "sqrt", 1, 1, |a| Ok(a[0].clone().powq(ratio(1, 2)))).units(Units::Root(Some(2))).drawn(Drawn::Root(None)),
+    function!("cbrt(x)", "cube root", "cbrt", 1, 1, |a| Ok(a[0].clone().powq(ratio(1, 3)))).units(Units::Root(Some(3))).drawn(Drawn::Root(Some("3"))),
+    function!("root(x, n)", "nth root", "root", 2, 2, |a| Ok(a[0].clone().pow(inverse(&a[1])))).units(Units::Root(None)).drawn(Drawn::NthRoot),
     function!("exp(x)", "e to the power x", "exp", 1, 1, |a| Ok(Expr::E.pow(a[0].clone()))),
     function!("ln(x)", "natural logarithm", "ln", 1, 1, |a| call(Func::Ln, a)),
     function!("log(x, base)", "logarithm to any base", "log", 2, 2, log),
     function!("log2(x)", "logarithm to base 2", "log2", 1, 1, |a| log(&[a[0].clone(), Expr::int(2)])),
     function!("log10(x)", "logarithm to base 10", "log10", 1, 1, |a| log(&[a[0].clone(), Expr::int(10)])),
-    function!("sin(x)", "sine", "sin", 1, 1, |a| call(Func::Sin, a)),
-    function!("cos(x)", "cosine", "cos", 1, 1, |a| call(Func::Cos, a)),
-    function!("tan(x)", "tangent", "tan", 1, 1, |a| call(Func::Tan, a)),
-    function!("asin(x)", "inverse sine", "asin" | "arcsin", 1, 1, |a| call(Func::Asin, a)),
-    function!("acos(x)", "inverse cosine", "acos" | "arccos", 1, 1, |a| call(Func::Acos, a)),
-    function!("atan(x)", "inverse tangent", "atan" | "arctan", 1, 1, |a| call(Func::Atan, a)),
+    function!("sin(x)", "sine", "sin", 1, 1, |a| call(Func::Sin, a)).units(Units::TakesAngle),
+    function!("cos(x)", "cosine", "cos", 1, 1, |a| call(Func::Cos, a)).units(Units::TakesAngle),
+    function!("tan(x)", "tangent", "tan", 1, 1, |a| call(Func::Tan, a)).units(Units::TakesAngle),
+    function!("asin(x)", "inverse sine", "asin" | "arcsin", 1, 1, |a| call(Func::Asin, a)).units(Units::GivesAngle),
+    function!("acos(x)", "inverse cosine", "acos" | "arccos", 1, 1, |a| call(Func::Acos, a)).units(Units::GivesAngle),
+    function!("atan(x)", "inverse tangent", "atan" | "arctan", 1, 1, |a| call(Func::Atan, a)).units(Units::GivesAngle),
     function!("sinh(x)", "hyperbolic sine", "sinh", 1, 1, |a| call(Func::Sinh, a)),
     function!("cosh(x)", "hyperbolic cosine", "cosh", 1, 1, |a| call(Func::Cosh, a)),
     function!("tanh(x)", "hyperbolic tangent", "tanh", 1, 1, |a| call(Func::Tanh, a)),
     function!("asinh(x)", "inverse hyperbolic sine", "asinh" | "arsinh" | "arcsinh", 1, 1, |a| Ok(ln_with_root(&a[0], 1))),
     function!("acosh(x)", "inverse hyperbolic cosine", "acosh" | "arcosh" | "arccosh", 1, 1, acosh),
     function!("atanh(x)", "inverse hyperbolic tangent", "atanh" | "artanh" | "arctanh", 1, 1, atanh),
-    function!("abs(x)", "size, ignoring the sign", "abs", 1, 1, |a| Ok(a[0].clone().powq(int(2)).powq(ratio(1, 2)))),
-    function!("sign(x)", "-1, 0 or 1", "sign", 1, 1, |a| Ok(Expr::int(canon(&a[0])?.sign()? as i64))),
-    function!("floor(x)", "round down", "floor", 1, 1, |a| Ok(whole(floor(&a[0])?))),
-    function!("ceil(x)", "round up", "ceil", 1, 1, |a| Ok(whole(ceil(&a[0])?))),
-    function!("trunc(x)", "round towards zero", "trunc", 1, 1, trunc),
-    function!("round(x, places)", "round to the nearest, with halves away from zero", "round", 1, 2, round),
-    function!("mod(x, n)", "remainder, with the sign of n", "mod", 2, 2, |a| remainder(&a[0], &a[1])),
+    function!("abs(x)", "size, ignoring the sign", "abs", 1, 1, |a| Ok(a[0].clone().powq(int(2)).powq(ratio(1, 2)))).units(Units::Same { verb: "compare", readings: false }).drawn(Drawn::Bars),
+    function!("sign(x)", "-1, 0 or 1", "sign", 1, 1, |a| Ok(Expr::int(canon(&a[0])?.sign()? as i64))).units(Units::Ignored),
+    function!("floor(x)", "round down", "floor", 1, 1, |a| Ok(whole(floor(&a[0])?))).units(Units::Unclear),
+    function!("ceil(x)", "round up", "ceil", 1, 1, |a| Ok(whole(ceil(&a[0])?))).units(Units::Unclear),
+    function!("trunc(x)", "round towards zero", "trunc", 1, 1, trunc).units(Units::Unclear),
+    function!("round(x, places)", "round to the nearest, with halves away from zero", "round", 1, 2, round).units(Units::Unclear),
+    function!("mod(x, n)", "remainder, with the sign of n", "mod", 2, 2, |a| remainder(&a[0], &a[1])).units(Units::Remainder),
     function!("gcd(a, b, ...)", "greatest common divisor", "gcd", 2, ANY, |a| combine("gcd needs whole numbers", a, |x, y| x.gcd(y))),
     function!("lcm(a, b, ...)", "least common multiple", "lcm", 2, ANY, |a| combine("lcm needs whole numbers", a, |x, y| x.lcm(y))),
-    function!("min(a, b, ...)", "smallest", "min", 1, ANY, |a| extreme(a, -1)),
-    function!("max(a, b, ...)", "largest", "max", 1, ANY, |a| extreme(a, 1)),
-    function!("mean(a, b, ...)", "average", "mean", 1, ANY, |a| Ok(mean(a))),
+    function!("min(a, b, ...)", "smallest", "min", 1, ANY, |a| extreme(a, -1)).units(Units::Same { verb: "compare", readings: true }),
+    function!("max(a, b, ...)", "largest", "max", 1, ANY, |a| extreme(a, 1)).units(Units::Same { verb: "compare", readings: true }),
+    function!("mean(a, b, ...)", "average", "mean", 1, ANY, |a| Ok(mean(a))).units(Units::Same { verb: "average", readings: true }),
     function!("nCr(n, r)", "ways to choose r of n things", "nCr" | "ncr", 2, 2, choices),
     function!("nPr(n, r)", "ways to arrange r of n things", "nPr" | "npr", 2, 2, arrangements),
 ];
@@ -108,50 +148,50 @@ pub(crate) fn constant(name: &str) -> Option<&'static Constant> {
 }
 
 impl Function {
+    const fn units(self, units: Units) -> Function {
+        Function { units, ..self }
+    }
+
+    const fn drawn(self, drawn: Drawn) -> Function {
+        Function { drawn, ..self }
+    }
+
     /// Applies it to quantities, working out what the result measures.
     pub(crate) fn apply(&self, arguments: &[Quantity]) -> Res<Quantity> {
-        let values: Vec<Expr> = arguments.iter().map(|x| x.value.clone()).collect();
-        if arguments.iter().all(|x| x.is_plain() && x.unit.is_none()) && !self.gives_angle() {
-            return Ok(self.build(&values)?.into());
+        let (least, most) = self.arguments;
+        if !(least..=most).contains(&arguments.len()) {
+            let hint = if self.name == "log" { "; or use ln or log10" } else { "" };
+            return Err(Error::Parse(format!("wrong number of values: write {}{hint}", self.usage)));
         }
-        let first = arguments[0].clone();
-        if !["min", "max", "mean"].contains(&self.name) {
+        let build = || {
+            let values: Vec<Expr> = arguments.iter().map(|x| x.value.clone()).collect();
+            (self.build)(&values)
+        };
+        if arguments.iter().all(|x| x.is_plain() && x.unit.is_none()) && !matches!(self.units, Units::GivesAngle) {
+            return Ok(build()?.into());
+        }
+        if !matches!(self.units, Units::Same { readings: true, .. }) {
             arguments.iter().try_for_each(|x| x.amount(&format!("use {} on", self.name)))?;
         }
-        match self.name {
-            "sqrt" => first.power(&Expr::Num(ratio(1, 2)).into()),
-            "cbrt" => first.power(&Expr::Num(ratio(1, 3)).into()),
-            "root" if arguments.len() == 2 => first.power(&arguments[1].clone().inverse()?),
-            "abs" | "min" | "max" => Quantity::alike(arguments, "compare", self.build(&values)?),
-            "mean" => Quantity::alike(arguments, "average", self.build(&values)?),
-            "sign" => Ok(self.build(&values)?.into()),
-            "mod" if arguments.len() == 2 => first.remainder(arguments[1].clone()),
-            "round" | "floor" | "ceil" | "trunc" => {
+        let first = arguments[0].clone();
+        let plain = |accepts: &str| {
+            let message = format!("{} needs a plain number{accepts}", self.name);
+            arguments.iter().try_for_each(|x| x.plain(&message).map(drop))
+        };
+        match self.units {
+            Units::Root(Some(n)) => first.power(&Expr::Num(ratio(1, n)).into()),
+            Units::Root(None) => first.power(&arguments[1].clone().inverse()?),
+            Units::Same { verb, .. } => Quantity::alike(arguments, verb, build()?),
+            Units::Ignored => Ok(build()?.into()),
+            Units::Remainder => first.remainder(arguments[1].clone()),
+            Units::Unclear => {
                 let message = format!("{0} would depend on the unit, so write {0}(x / (1 {1})) * 1 {1}", self.name, first.unit);
                 Err(Error::Units(message))
             }
-            _ => {
-                let accepts = if ["sin", "cos", "tan"].contains(&self.name) { " or an angle" } else { "" };
-                for x in arguments {
-                    x.plain(&format!("{} needs a plain number{accepts}", self.name))?;
-                }
-                let value = self.build(&values)?;
-                Ok(if self.gives_angle() { Quantity::angle(value) } else { value.into() })
-            }
+            Units::Plain => plain("").and_then(|()| Ok(build()?.into())),
+            Units::TakesAngle => plain(" or an angle").and_then(|()| Ok(build()?.into())),
+            Units::GivesAngle => plain("").and_then(|()| Ok(Quantity::angle(build()?))),
         }
-    }
-
-    fn gives_angle(&self) -> bool {
-        ["asin", "acos", "atan"].contains(&self.name)
-    }
-
-    fn build(&self, arguments: &[Expr]) -> Res<Expr> {
-        let (least, most) = self.arguments;
-        if (least..=most).contains(&arguments.len()) {
-            return (self.build)(arguments);
-        }
-        let hint = if self.name == "log" { "; or use ln or log10" } else { "" };
-        Err(Error::Parse(format!("wrong number of values: write {}{hint}", self.usage)))
     }
 }
 
@@ -212,15 +252,7 @@ fn floor(x: &Expr) -> Res<BigInt> {
         return Ok(q.floor().to_integer());
     }
     // Not known to be a whole number, so enough digits should show which two it is between.
-    let x = x.to_expr();
-    let mut sized = false;
-    let found = [64, 512, 4096].into_iter().find_map(|bits| {
-        let t = numeric::eval(&x, bits)?;
-        sized = true;
-        let k: BigInt = t.lo() >> bits;
-        (k == t.hi() >> bits).then_some(k)
-    });
-    found.ok_or(if sized { Error::Undetermined } else { Error::TooLarge })
+    numeric::floor(&x.to_expr())
 }
 
 fn ceil(x: &Expr) -> Res<BigInt> {
@@ -240,10 +272,7 @@ fn round(a: &[Expr]) -> Res<Expr> {
     let places = places.to_i64().filter(|n| n.abs() <= MAX_PLACES).ok_or(Error::TooLarge)?;
     let power = Q::from_integer(BigInt::from(10).pow(places.unsigned_abs() as u32));
     let unit = if places < 0 { power } else { power.recip() };
-    let moved = Expr::Add(vec![
-        Expr::Mul(vec![a[0].clone(), Expr::Num(unit.recip())]),
-        Expr::Num(ratio(1, 2)),
-    ]);
+    let moved = Expr::Add(vec![Expr::Mul(vec![a[0].clone(), Expr::Num(unit.recip())]), Expr::Num(ratio(1, 2))]);
     let mut n = floor(&moved)?;
     // That takes halves up, but those below zero should go down.
     let half = canon(&moved)?.as_num().is_some_and(|q| q.is_integer());
@@ -288,7 +317,7 @@ fn mean(a: &[Expr]) -> Expr {
 /// n·(n − 1)·…, with r factors.
 fn falling(n: &BigInt, r: &BigInt) -> Res<BigInt> {
     let r = r.to_u64().filter(|r| *r <= MAX_FACTORS).ok_or(Error::TooLarge)?;
-    if n.bits() > 64 {
+    if n.bits() * r > MAX_PRODUCT_BITS {
         return Err(Error::TooLarge);
     }
     Ok((0..r).fold(BigInt::one(), |a, k| a * (n - k)))

@@ -1,7 +1,7 @@
 //! The keys for each mode. A mode is only a choice of what to show: anything can still be
 //! typed, and means the same, in all of them.
 
-use crate::items::EXPONENT;
+use crate::items::Insert;
 use crate::{menu, theme, typeset};
 use eframe::egui::{Color32, CursorIcon, Id, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2};
 use engine::Math;
@@ -20,8 +20,7 @@ pub enum Mode {
 /// What a key does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Press {
-    /// Each `□` is something to fill in.
-    Type(&'static str),
+    Type(Insert<'static>),
     Delete,
     Clear,
     Enter,
@@ -48,18 +47,26 @@ struct Key {
     kind: Kind,
 }
 
-use Press::Type;
+/// Types some text, in which each `□` is something to fill in.
+const fn t(text: &'static str) -> Press {
+    Press::Type(Insert::Text(text))
+}
+
+/// Types something that goes after a value.
+const fn after(text: &'static str) -> Press {
+    Press::Type(Insert::After(text))
+}
 
 const fn f(label: &'static str, press: Press) -> Key {
     Key { face: (label, press), second: None, kind: Kind::Function }
 }
 
 const fn n(label: &'static str) -> Key {
-    Key { face: (label, Type(label)), second: None, kind: Kind::Number }
+    Key { face: (label, t(label)), second: None, kind: Kind::Number }
 }
 
-const fn op(label: &'static str, text: &'static str) -> Key {
-    Key { face: (label, Type(text)), second: None, kind: Kind::Number }
+const fn op(label: &'static str, press: Press) -> Key {
+    Key { face: (label, press), second: None, kind: Kind::Number }
 }
 
 const fn c(label: &'static str, press: Press) -> Key {
@@ -76,62 +83,62 @@ impl Key {
 }
 
 const SIMPLE: &[&[Key]] = &[
-    &[c("AC", Press::Clear), c("Del", Press::Delete), op("%", "%"), op("÷", "/")],
-    &[n("7"), n("8"), n("9"), op("×", " * ")],
-    &[n("4"), n("5"), n("6"), op("−", " - ")],
-    &[n("1"), n("2"), n("3"), op("+", " + ")],
+    &[c("AC", Press::Clear), c("Del", Press::Delete), op("%", after("%")), op("÷", t("/"))],
+    &[n("7"), n("8"), n("9"), op("×", t(" * "))],
+    &[n("4"), n("5"), n("6"), op("−", t(" - "))],
+    &[n("1"), n("2"), n("3"), op("+", t(" + "))],
     &[f(DECIMAL, Press::Decimal), n("0"), n("."), ENTER],
 ];
 
 #[rustfmt::skip]
 const SCIENTIFIC: &[&[Key]] = &[
     &[
-        f("x^(-1)", Type("⁻¹")).or("x!", Type("!")),
-        f("nCr", Type("nCr(□, □)")).or("nPr", Type("nPr(□, □)")),
-        f("°", Type("°")).or("rad", Type(" rad")),
+        f("x^(-1)", after("⁻¹")).or("x!", after("!")),
+        f("nCr", t("nCr(□, □)")).or("nPr", t("nPr(□, □)")),
+        f("°", after("°")).or("rad", Press::Type(Insert::Unit("rad"))),
         f("to", Press::Menu(menu::Kind::Convert)),
         f("unit", Press::Menu(menu::Kind::Unit)).or("per unit", Press::Menu(menu::Kind::Per)),
         f(DECIMAL, Press::Decimal).or("digits", Press::MoreDigits),
     ],
     &[
-        f("√x", Type("sqrt(□)")).or("cbrt(x)", Type("cbrt(□)")),
-        f("x^2", Type("²")).or("x^3", Type("³")),
-        f("x^y", Type("^□")).or("root(x, y)", Type("root(□, □)")),
-        f("log10", Type("log10(□)")).or("log2", Type("log2(□)")),
-        f("ln", Type("ln(□)")).or("e^x", Type("exp(□)")),
-        f("log", Type("log(□, □)")).or("10^x", Type("10^□")),
+        f("√x", t("sqrt(□)")).or("cbrt(x)", t("cbrt(□)")),
+        f("x^2", after("²")).or("x^3", after("³")),
+        f("x^y", after("^□")).or("root(x, y)", t("root(□, □)")),
+        f("log10", t("log10(□)")).or("log2", t("log2(□)")),
+        f("ln", t("ln(□)")).or("e^x", t("exp(□)")),
+        f("log", t("log(□, □)")).or("10^x", Press::Type(Insert::Raise("10^"))),
     ],
     &[
-        f("sin", Type("sin(□)")).or("asin", Type("asin(□)")),
-        f("cos", Type("cos(□)")).or("acos", Type("acos(□)")),
-        f("tan", Type("tan(□)")).or("atan", Type("atan(□)")),
-        f("sinh", Type("sinh(□)")).or("asinh", Type("asinh(□)")),
-        f("cosh", Type("cosh(□)")).or("acosh", Type("acosh(□)")),
-        f("tanh", Type("tanh(□)")).or("atanh", Type("atanh(□)")),
+        f("sin", t("sin(□)")).or("asin", t("asin(□)")),
+        f("cos", t("cos(□)")).or("acos", t("acos(□)")),
+        f("tan", t("tan(□)")).or("atan", t("atan(□)")),
+        f("sinh", t("sinh(□)")).or("asinh", t("asinh(□)")),
+        f("cosh", t("cosh(□)")).or("acosh", t("acosh(□)")),
+        f("tanh", t("tanh(□)")).or("atanh", t("atanh(□)")),
     ],
     &[
-        f("|x|", Type("abs(□)")).or("sign", Type("sign(□)")),
-        f("floor", Type("floor(□)")).or("ceil", Type("ceil(□)")),
-        f("round", Type("round(□)")).or("trunc", Type("trunc(□)")),
-        f("gcd", Type("gcd(□, □)")).or("lcm", Type("lcm(□, □)")),
-        f("min", Type("min(□, □)")).or("max", Type("max(□, □)")),
-        f("%", Type("%")).or("mod", Type(" mod ")),
+        f("|x|", t("abs(□)")).or("sign", t("sign(□)")),
+        f("floor", t("floor(□)")).or("ceil", t("ceil(□)")),
+        f("round", t("round(□)")).or("trunc", t("trunc(□)")),
+        f("gcd", t("gcd(□, □)")).or("lcm", t("lcm(□, □)")),
+        f("min", t("min(□, □)")).or("max", t("max(□, □)")),
+        f("%", after("%")).or("mod", t(" mod ")),
     ],
     &[
         f("x", Press::Menu(menu::Kind::Recall)).or("x =", Press::Menu(menu::Kind::Store)),
-        f("(", Type("(")),
-        f(")", Type(")")),
-        f(",", Type(", ")).or("mean", Type("mean(□, □)")),
-        f("π", Type("π")).or("τ", Type("τ")),
-        f("e", Type("e")).or("φ", Type("φ")),
+        f("(", t("(")),
+        f(")", t(")")),
+        f(",", t(", ")).or("mean", t("mean(□, □)")),
+        f("π", t("π")).or("τ", t("τ")),
+        f("e", t("e")).or("φ", t("φ")),
     ],
 ];
 
 const NUMBERS: &[&[Key]] = &[
     &[n("7"), n("8"), n("9"), c("Del", Press::Delete), c("AC", Press::Clear)],
-    &[n("4"), n("5"), n("6"), op("×", " * "), op("÷", "/")],
-    &[n("1"), n("2"), n("3"), op("+", " + "), op("−", " - ")],
-    &[n("0"), n("."), op("×10^n", EXPONENT), op("Ans", "ans"), ENTER],
+    &[n("4"), n("5"), n("6"), op("×", t(" * ")), op("÷", t("/"))],
+    &[n("1"), n("2"), n("3"), op("+", t(" + ")), op("−", t(" - "))],
+    &[n("0"), n("."), op("×10^n", Press::Type(Insert::Exponent)), op("Ans", t("ans")), ENTER],
 ];
 
 const GAP: f32 = 5.0;
@@ -343,9 +350,10 @@ fn face(label: &str) -> Math {
 /// Explains a key that isn't obvious.
 fn about(press: Press) -> Option<String> {
     Some(match press {
-        Type(EXPONENT) => "×10 to a power".into(),
-        Type("ans") => "the last answer".into(),
-        Type(text) => {
+        Press::Type(Insert::Exponent) => "×10 to a power".into(),
+        Press::Type(Insert::Text("ans")) => "the last answer".into(),
+        Press::Type(Insert::Unit(unit)) => return engine::units::describe(unit),
+        Press::Type(Insert::Text(text)) => {
             let name = text.split('(').next().unwrap_or(text).trim();
             let function = FUNCTIONS.iter().find(|f| f.name == name).map(|f| format!("{}: {}", f.usage, f.about));
             let constant = || CONSTANTS.iter().find(|c| c.name == name || c.aliases.contains(&name));
@@ -359,7 +367,7 @@ fn about(press: Press) -> Option<String> {
         Press::Menu(menu::Kind::Store) => "store this as a name".into(),
         Press::Decimal => "change the answer to or from a decimal".into(),
         Press::MoreDigits => "work out more digits (Alt+M)".into(),
-        Press::Delete | Press::Enter => return None,
+        Press::Type(_) | Press::Delete | Press::Enter => return None,
     })
 }
 

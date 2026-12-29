@@ -1,6 +1,6 @@
 //! Random expressions, checked against a separate floating-point calculation.
 
-use engine::{Error, Vars, evaluate};
+use engine::{Error, Form, Vars, evaluate};
 
 struct Rng(u64);
 
@@ -124,7 +124,7 @@ fn build(r: &mut Rng, depth: u32) -> (String, f64) {
 /// The decimal, which is the simplest form if there is no other.
 fn decimal(answer: &engine::Answer) -> String {
     let mut views = answer.views(12);
-    let i = views.iter().position(|v| v.label == "decimal").unwrap_or(0);
+    let i = views.iter().position(|v| v.form == Form::Decimal).unwrap_or(0);
     views.swap_remove(i).number
 }
 
@@ -157,9 +157,8 @@ fn run(seed: u64) {
             assert!(close(decimal), "{text} = {approx}, but got {decimal}");
             compared += 1;
         }
-        for v in views.iter().filter(|v| !["repeating decimal", "decimal"].contains(&v.label)) {
-            let again = evaluate(&v.number, &Vars::new())
-                .unwrap_or_else(|e| panic!("{text}: can't read back {}: {e}", v.number));
+        for v in views.iter().filter(|v| ![Form::RepeatingDecimal, Form::Decimal].contains(&v.form)) {
+            let again = evaluate(&v.number, &Vars::new()).unwrap_or_else(|e| panic!("{text}: can't read back {}: {e}", v.number));
             let shown = self::decimal(&again);
             if plain && decimal.contains('…') {
                 assert_eq!(&shown, decimal, "{text}: {} reads back differently", v.number);

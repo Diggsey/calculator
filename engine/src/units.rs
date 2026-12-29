@@ -5,6 +5,7 @@
 
 use crate::Error;
 use crate::expr::{Expr, Func, Q, int, ratio};
+use crate::syntax::BEFORE;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 use std::fmt;
 
@@ -19,7 +20,7 @@ const GAIN: usize = 9;
 /// Exponents of the base units, in the order of `BASE_SYMBOLS`. Boxed because the parser
 /// holds several of these for every level of brackets.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Dimension(Box<[Q; BASES]>);
+pub(crate) struct Dimension(Box<[Q; BASES]>);
 
 impl Dimension {
     pub fn none() -> Dimension {
@@ -56,7 +57,7 @@ impl Dimension {
 
     /// The kinds of ratio that this is a logarithm of.
     pub(crate) fn ratios(&self) -> impl Iterator<Item = &'static Ratio> {
-        RATIOS.iter().filter(|r| *self == Dimension::new(r.powers))
+        RATIO_TABLE.iter().filter(|r| *self == Dimension::new(r.powers))
     }
 
     pub(crate) fn without_angle(&self) -> Dimension {
@@ -84,40 +85,47 @@ impl Dimension {
     }
 }
 
+/// The powers for one of the units that aren't in the SI, by its position.
+const fn one(base: usize) -> [i64; BASES] {
+    let mut powers = [0; BASES];
+    powers[base] = 1;
+    powers
+}
+
 /// The powers for something made only of SI base units.
 const fn si(p: [i64; 7]) -> [i64; BASES] {
     [p[0], p[1], p[2], p[3], p[4], p[5], p[6], 0, 0, 0, 0, 0]
 }
 
 const NAMES: &[([i64; BASES], &str)] = &[
-    (si([1, 0, 0, 0, 0, 0, 0]), "a length"),
-    (si([0, 1, 0, 0, 0, 0, 0]), "a mass"),
-    (si([0, 0, 1, 0, 0, 0, 0]), "a time"),
+    (LENGTH, "a length"),
+    (MASS, "a mass"),
+    (DURATION, "a time"),
     (si([0, 0, 0, 1, 0, 0, 0]), "an electric current"),
-    (si([0, 0, 0, 0, 1, 0, 0]), "a temperature"),
+    (TEMPERATURE, "a temperature"),
     (si([0, 0, 0, 0, 0, 1, 0]), "an amount of substance"),
     (si([0, 0, 0, 0, 0, 0, 1]), "a luminous intensity"),
-    (si([2, 0, 0, 0, 0, 0, 0]), "an area"),
-    (si([3, 0, 0, 0, 0, 0, 0]), "a volume"),
-    (si([1, 0, -1, 0, 0, 0, 0]), "a speed"),
+    (AREA, "an area"),
+    (VOLUME, "a volume"),
+    (SPEED, "a speed"),
     (si([1, 0, -2, 0, 0, 0, 0]), "an acceleration"),
-    (si([1, 1, -2, 0, 0, 0, 0]), "a force"),
-    (si([-1, 1, -2, 0, 0, 0, 0]), "a pressure"),
-    (si([2, 1, -2, 0, 0, 0, 0]), "an energy"),
-    (si([2, 1, -3, 0, 0, 0, 0]), "a power"),
+    (FORCE, "a force"),
+    (PRESSURE, "a pressure"),
+    (ENERGY, "an energy"),
+    (POWER, "a power"),
     (si([1, 1, -1, 0, 0, 0, 0]), "a momentum"),
     (si([-3, 1, 0, 0, 0, 0, 0]), "a density"),
     (si([0, 0, 1, 1, 0, 0, 0]), "an electric charge"),
     (si([2, 1, -3, -1, 0, 0, 0]), "a voltage"),
     (si([2, 1, -3, -2, 0, 0, 0]), "a resistance"),
-    ([0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0], "an angle"),
+    (PLANE_ANGLE, "an angle"),
     ([0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0], "a solid angle"),
     ([0, 0, -1, 0, 0, 0, 0, 1, 0, 0, 0, 0], "an angular velocity"),
-    ([0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0], "an amount of information"),
+    (INFORMATION, "an amount of information"),
     ([0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 0, 0], "a data rate"),
-    ([0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0], "a gain"),
-    ([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0], "an interval"),
-    ([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], "a difference in acidity"),
+    (LOG_RATIO, "a gain"),
+    (INTERVAL, "an interval"),
+    (ACIDITY_CHANGE, "a difference in acidity"),
 ];
 
 pub struct Prefix {
@@ -181,12 +189,21 @@ pub struct NamedUnit {
     pub kind: Option<&'static str>,
     /// The sizes worth offering as alternatives, by prefix. With none, it still works.
     pub sizes: &'static [&'static str],
-    /// Whether it can have a prefix at all: there are no kilominutes.
-    pub takes_prefixes: bool,
+    pub prefixes: Prefixes,
     powers: [i64; BASES],
     size: Size,
     /// Set for a scale that readings are taken on, such as °C.
     pub(crate) scale: Option<Scale>,
+}
+
+/// Which prefixes a unit can have.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Prefixes {
+    /// There are no kilominutes.
+    None,
+    /// Only those for more than one, such as megatonnes. A ct is a carat, and a pt a pint.
+    Large,
+    All,
 }
 
 /// How readings on a scale relate to other quantities. Two readings can be subtracted but
@@ -241,29 +258,25 @@ pub(crate) struct Ratio {
 
 /// Gains are held as the logarithm to base e of a ratio of amplitudes, and a power goes as
 /// the square of an amplitude.
-const RATIOS: &[Ratio] = &[
-    Ratio {
-        kind: "power ratio",
-        symbol: "power_ratio",
-        powers: LOG_RATIO,
-        logarithm: Logarithm { base: None, times: 2 },
-    },
-    Ratio {
-        kind: "amplitude ratio",
-        symbol: "amplitude_ratio",
-        powers: LOG_RATIO,
-        logarithm: Logarithm { base: None, times: 1 },
-    },
-    Ratio {
-        kind: "frequency ratio",
-        symbol: "frequency_ratio",
-        powers: INTERVAL,
-        logarithm: Logarithm { base: Some(2), times: 1 },
-    },
-];
+static RATIO_TABLE: [Ratio; 3] = [POWER_RATIO, AMPLITUDE_RATIO, FREQUENCY_RATIO];
+
+const POWER_RATIO: Ratio =
+    Ratio { kind: "power ratio", symbol: "power_ratio", powers: LOG_RATIO, logarithm: Logarithm { base: None, times: 2 } };
+const AMPLITUDE_RATIO: Ratio = Ratio {
+    kind: "amplitude ratio",
+    symbol: "amplitude_ratio",
+    powers: LOG_RATIO,
+    logarithm: Logarithm { base: None, times: 1 },
+};
+const FREQUENCY_RATIO: Ratio = Ratio {
+    kind: "frequency ratio",
+    symbol: "frequency_ratio",
+    powers: INTERVAL,
+    logarithm: Logarithm { base: Some(2), times: 1 },
+};
 
 pub(crate) fn ratio_of_kind(kind: Option<&str>) -> Option<&'static Ratio> {
-    RATIOS.iter().find(|r| kind == Some(r.kind))
+    RATIO_TABLE.iter().find(|r| kind == Some(r.kind))
 }
 
 /// numerator/denominator · 10^power_of_ten · π^power_of_pi · ln(10)^power_of_ln_ten ·
@@ -291,13 +304,13 @@ type Sizes = &'static [&'static str];
 /// An SI unit, equal to the product of base units.
 const fn unit(symbol: &'static str, name: &'static str, powers: [i64; BASES], sizes: Sizes) -> NamedUnit {
     let size = times_ten(1, 0);
-    NamedUnit { symbol, aliases: &[], name, kind: None, sizes, takes_prefixes: true, powers, size, scale: None }
+    NamedUnit { symbol, aliases: &[], name, kind: None, sizes, prefixes: Prefixes::All, powers, size, scale: None }
 }
 
 /// A unit from outside the SI, without prefixes.
 const fn other(symbol: &'static str, name: &'static str, powers: [i64; BASES], size: Size) -> NamedUnit {
     let sizes: Sizes = &[""];
-    NamedUnit { symbol, aliases: &[], name, kind: None, sizes, takes_prefixes: false, powers, size, scale: None }
+    NamedUnit { symbol, aliases: &[], name, kind: None, sizes, prefixes: Prefixes::None, powers, size, scale: None }
 }
 
 impl NamedUnit {
@@ -312,7 +325,7 @@ impl NamedUnit {
     }
 
     const fn prefixed(mut self, sizes: Sizes) -> NamedUnit {
-        self.takes_prefixes = true;
+        self.prefixes = Prefixes::All;
         self.sizes = sizes;
         self
     }
@@ -335,7 +348,7 @@ impl NamedUnit {
         self.kind.is_none() && self.scale.is_none() && (s.numerator, s.denominator, powers) == (1, 1, (0, 0, 0, 0))
     }
 
-    pub fn dimension(&self) -> Dimension {
+    pub(crate) fn dimension(&self) -> Dimension {
         Dimension::new(self.powers)
     }
 }
@@ -353,9 +366,9 @@ const ENERGY: [i64; BASES] = si([2, 1, -2, 0, 0, 0, 0]);
 const POWER: [i64; BASES] = si([2, 1, -3, 0, 0, 0, 0]);
 const PER_SECOND: [i64; BASES] = si([0, 0, -1, 0, 0, 0, 0]);
 const DOSE: [i64; BASES] = si([2, 0, -2, 0, 0, 0, 0]);
-const PLANE_ANGLE: [i64; BASES] = [0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0];
+const PLANE_ANGLE: [i64; BASES] = one(ANGLE);
 const TEMPERATURE: [i64; BASES] = si([0, 0, 0, 0, 1, 0, 0]);
-const LOG_RATIO: [i64; BASES] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0];
+const LOG_RATIO: [i64; BASES] = one(GAIN);
 
 /// A neper is a factor of e in amplitude, and 20 dB is a factor of 10.
 const DECIBEL: Size = Size { denominator: 20, power_of_ln_ten: 1, ..times_ten(1, 0) };
@@ -365,9 +378,14 @@ const fn thermometer(difference: &'static str) -> Scale {
     Scale { reads: "a temperature reading", difference, measures: &[("K", 1)], start: 0, logarithm: None }
 }
 const POWER_LEVEL: Scale =
-    Scale { reads: "a power level", difference: "dB", measures: &[("W", 1)], start: 0, logarithm: Some(RATIOS[0].logarithm) };
-const VOLTAGE_LEVEL: Scale =
-    Scale { reads: "a voltage level", difference: "dB", measures: &[("V", 1)], start: 0, logarithm: Some(RATIOS[1].logarithm) };
+    Scale { reads: "a power level", difference: "dB", measures: &[("W", 1)], start: 0, logarithm: Some(POWER_RATIO.logarithm) };
+const VOLTAGE_LEVEL: Scale = Scale {
+    reads: "a voltage level",
+    difference: "dB",
+    measures: &[("V", 1)],
+    start: 0,
+    logarithm: Some(AMPLITUDE_RATIO.logarithm),
+};
 const ACIDITY: Scale = Scale {
     reads: "an acidity reading",
     difference: "ΔpH",
@@ -375,11 +393,11 @@ const ACIDITY: Scale = Scale {
     start: 0,
     logarithm: Some(Logarithm { base: Some(10), times: -1 }),
 };
-const ACIDITY_CHANGE: [i64; BASES] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
-const INTERVAL: [i64; BASES] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0];
+const ACIDITY_CHANGE: [i64; BASES] = one(GAIN + 2);
+const INTERVAL: [i64; BASES] = one(GAIN + 1);
 const DECADE: Size = Size { power_of_ln_ten: 1, power_of_ln_two: -1, ..times_ten(1, 0) };
 
-const INFORMATION: [i64; BASES] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0];
+const INFORMATION: [i64; BASES] = one(ANGLE + 1);
 
 #[rustfmt::skip]
 pub const UNITS: &[NamedUnit] = &[
@@ -431,8 +449,8 @@ pub const UNITS: &[NamedUnit] = &[
 
     other("dB", "decibel", LOG_RATIO, DECIBEL),
     other("Np", "neper", LOG_RATIO, times_ten(1, 0)),
-    other("power_ratio", "ratio of two powers", NONE, times_ten(1, 0)).of(RATIOS[0].kind),
-    other("amplitude_ratio", "ratio of two amplitudes", NONE, times_ten(1, 0)).of(RATIOS[1].kind),
+    other("power_ratio", "ratio of two powers", NONE, times_ten(1, 0)).of(POWER_RATIO.kind),
+    other("amplitude_ratio", "ratio of two amplitudes", NONE, times_ten(1, 0)).of(AMPLITUDE_RATIO.kind),
     other("dBm", "level in decibels above a milliwatt", LOG_RATIO, DECIBEL).read(-3_000, POWER_LEVEL),
     other("dBW", "level in decibels above a watt", LOG_RATIO, DECIBEL).read(0, POWER_LEVEL),
     other("dBV", "level in decibels above a volt", LOG_RATIO, DECIBEL).read(0, VOLTAGE_LEVEL),
@@ -440,7 +458,7 @@ pub const UNITS: &[NamedUnit] = &[
     other("semitone", "semitone, a twelfth of an octave", INTERVAL, Size { denominator: 12, ..times_ten(1, 0) }),
     other("cent", "cent, a hundredth of a semitone", INTERVAL, Size { denominator: 1_200, ..times_ten(1, 0) }),
     other("decade", "decade, a factor of 10 in frequency", INTERVAL, DECADE),
-    other("frequency_ratio", "ratio of two frequencies", NONE, times_ten(1, 0)).of(RATIOS[2].kind),
+    other("frequency_ratio", "ratio of two frequencies", NONE, times_ten(1, 0)).of(FREQUENCY_RATIO.kind),
     // This takes the place of the picohenry.
     other("pH", "acidity scale", ACIDITY_CHANGE, times_ten(1, 0)).read(0, ACIDITY),
     other("ΔpH", "difference in pH", ACIDITY_CHANGE, times_ten(1, 0)).or(&["deltapH"]),
@@ -465,7 +483,7 @@ pub const UNITS: &[NamedUnit] = &[
     other("gal_us", "US gallon", VOLUME, times_ten(3_785_411_784, -12)),
     other("pt_uk", "UK pint", VOLUME, times_ten(56_826_125, -11)),
     other("pt_us", "US pint", VOLUME, times_ten(473_176_473, -12)),
-    other("t", "tonne", MASS, times_ten(1_000, 0)).prefixed(&[""]),
+    NamedUnit { prefixes: Prefixes::Large, ..other("t", "tonne", MASS, times_ten(1_000, 0)) },
     other("lb", "pound", MASS, times_ten(45_359_237, -8)),
     other("oz", "ounce", MASS, times_ten(28_349_523_125, -12)),
     other("st", "stone", MASS, times_ten(635_029_318, -8)),
@@ -483,6 +501,8 @@ pub const UNITS: &[NamedUnit] = &[
 ];
 
 pub(crate) const FREQUENCY: &str = "frequency";
+/// The units for parts of a whole.
+pub(crate) const FRACTIONS: [&str; 2] = ["%", "ppm"];
 
 /// Combinations that are often wanted but have no name of their own.
 const COMPOUNDS: &[&[(&str, i64)]] = &[
@@ -515,7 +535,11 @@ impl Symbol {
         PREFIXES.iter().find_map(|p| {
             let mut spellings = p.aliases.iter().chain([&p.symbol]);
             let unit = spellings.find_map(|s| named(text.strip_prefix(s)?))?;
-            let allowed = unit.takes_prefixes && (p.power_of_two == 0 || unit.powers == INFORMATION);
+            let allowed = match unit.prefixes {
+                Prefixes::None => false,
+                Prefixes::Large => p.power_of_ten > 0,
+                Prefixes::All => p.power_of_two == 0 || unit.powers == INFORMATION,
+            };
             allowed.then_some(())?;
             Some(Symbol { prefix: Some(p), unit })
         })
@@ -545,6 +569,28 @@ pub(crate) fn kind(name: &str) -> Option<&'static str> {
 pub fn describe(symbol: &str) -> Option<String> {
     let s = Symbol::find(symbol)?;
     Some(format!("{}{}", s.prefix.map_or("", |p| p.name), s.unit.name))
+}
+
+/// The units that a name which isn't one could be short for, such as a pint.
+pub(crate) fn varieties(name: &str) -> Vec<&'static str> {
+    let of = |symbol: &str| symbol.strip_prefix(name).is_some_and(|rest| rest.starts_with('_'));
+    UNITS.iter().map(|u| u.symbol).filter(|symbol| of(symbol)).collect()
+}
+
+/// What to type to give a number this unit. Nearly all go after it.
+pub fn typed(symbol: &str) -> String {
+    if symbol == BEFORE { format!("{symbol} ") } else { format!(" {symbol}") }
+}
+
+/// What to type after a number to divide it by this unit. `None` if nothing can be.
+pub fn divided_by(symbol: &str) -> Option<String> {
+    let text = format!("/{}", if symbol.contains(['/', '·', ' ', '*']) { format!("({symbol})") } else { symbol.into() });
+    crate::evaluate(&format!("1{text}"), &Default::default()).is_ok().then_some(text)
+}
+
+/// Whether all of this is a unit, such as `km` or `kg/(m s^2)`.
+pub fn is_unit(text: &str) -> bool {
+    crate::eval::unit(text).is_ok_and(|unit| !unit.is_none())
 }
 
 /// Units that go together, for choosing from.
@@ -585,7 +631,7 @@ pub fn groups() -> Vec<Group> {
         let mut units: Vec<String> = own().flat_map(sizes).collect();
         units.extend(COMPOUNDS.iter().map(|c| Unit::compound(c)).filter(|u| u.dimension() == dimension).map(|u| raise(&u)));
         // The base units are only of use where there is nothing shorter, such as N.
-        if !own().any(|u| u.takes_prefixes) {
+        if !own().any(|u| u.prefixes != Prefixes::None) {
             let base = raise(&dimension.base_unit());
             if !units.contains(&base) {
                 units.insert(0, base);
@@ -625,7 +671,7 @@ impl Unit {
         self.0.is_empty()
     }
 
-    pub fn dimension(&self) -> Dimension {
+    pub(crate) fn dimension(&self) -> Dimension {
         self.0.iter().fold(Dimension::none(), |d, (s, e)| d.times(&s.unit.dimension().power(e)))
     }
 
@@ -781,7 +827,7 @@ impl Unit {
                 return distinct(out);
             }
             if !self.is_none() {
-                out.extend(["%", "ppm"].into_iter().filter_map(Unit::named));
+                out.extend(FRACTIONS.into_iter().filter_map(Unit::named));
                 out.push(Unit::none());
                 out.dedup();
             }
@@ -809,14 +855,8 @@ impl Unit {
         }
         out.push(base);
         out.extend(matching(true).filter(|u| !of_kind(u)).flat_map(|u| sizes(u, Q::one())));
-        // Radians can be left out of a larger unit, or put in to turn hertz into rad/s.
-        let turning = Unit::compound(&[("rad", 1), ("s", -1)]);
-        if self.kind() == Some(FREQUENCY) {
-            out.extend(Unit::named("rpm"));
-            out.push(turning);
-        } else if dimension == turning.dimension() {
-            out.extend(UNITS.iter().filter(|u| u.kind == Some(FREQUENCY)).flat_map(|u| sizes(u, Q::one())));
-        } else if !dimension.angle().is_zero() && !dimension.is_number() {
+        // Radians can be left out of a larger unit.
+        if !dimension.angle().is_zero() && !dimension.is_number() {
             out.push(dimension.without_angle().base_unit());
         }
         out.extend(dimension.ratios().filter_map(|r| Unit::named(r.symbol)));
@@ -845,8 +885,14 @@ impl fmt::Debug for Unit {
 }
 
 impl PartialEq for Unit {
+    /// Whatever order they are written in.
     fn eq(&self, o: &Unit) -> bool {
-        self.to_string() == o.to_string()
+        let parts = |u: &Unit| {
+            let mut parts: Vec<_> = u.0.iter().map(|(s, e)| (s.unit.symbol, s.prefix.map(|p| p.symbol), e.clone())).collect();
+            parts.sort();
+            parts
+        };
+        parts(self) == parts(o)
     }
 }
 

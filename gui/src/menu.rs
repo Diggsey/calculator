@@ -1,11 +1,11 @@
 //! What pops up from the keys that need something chosen: a unit, or the name of a stored value.
 
 use crate::keypad;
-use engine::units::Group;
-use std::sync::OnceLock;
 use eframe::egui::{
     Button, Context, Id, Key, Label, LayerId, Popup, PopupCloseBehavior, RectAlign, RichText, ScrollArea, TextEdit, Ui, vec2,
 };
+use engine::units::Group;
+use std::sync::OnceLock;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
@@ -68,22 +68,8 @@ pub struct Offer {
 pub enum Outcome {
     Open,
     Closed,
-    Chose(usize),
-    Named(String),
-    Unit(String),
-}
-
-/// Why a value can't be stored under this name, if it can't.
-fn problem(name: &str) -> Option<String> {
-    match engine::assignment(&format!("{name} = 0")) {
-        Some(Err(e)) => Some(e.to_string()),
-        _ => None,
-    }
-}
-
-/// How to divide by a unit.
-pub fn per(unit: &str) -> String {
-    if unit.contains(['/', '·']) { format!("/({unit})") } else { format!("/{unit}") }
+    /// The text of a choice, or a new name.
+    Chose(String),
 }
 
 /// The units that can be divided by, which readings such as those in °C can't be.
@@ -91,7 +77,7 @@ fn divisors() -> &'static [String] {
     static UNITS: OnceLock<Vec<String>> = OnceLock::new();
     UNITS.get_or_init(|| {
         let units = engine::units::groups().into_iter().flat_map(|g| g.units);
-        units.filter(|u| engine::evaluate(&format!("1{}", per(u)), &Default::default()).is_ok()).collect()
+        units.filter(|u| engine::units::divided_by(u).is_some()).collect()
     })
 }
 
@@ -121,7 +107,8 @@ impl Menu {
         Menu { kind, opened: ctx.cumulative_frame_nr(), name: String::new(), focused: false, values: vec![] }
     }
 
-    pub fn show(&mut self, ctx: &Context, offer: &Offer) -> Outcome {
+    /// Without an `offer`, it is every unit that there is to choose from.
+    pub fn show(&mut self, ctx: &Context, offer: Option<&Offer>) -> Outcome {
         if ctx.cumulative_frame_nr() <= self.opened {
             ctx.request_repaint();
             return Outcome::Open;
@@ -137,9 +124,9 @@ impl Menu {
         popup.show(|ui| {
             ui.set_min_width(150.0);
             ui.set_max_width(280.0);
-            match self.kind {
-                Kind::Unit | Kind::Per => self.units(ui, &mut outcome),
-                _ => self.contents(ui, offer, &mut outcome),
+            match offer {
+                Some(offer) => self.contents(ui, offer, &mut outcome),
+                None => self.units(ui, &mut outcome),
             }
         });
         if open || !matches!(outcome, Outcome::Open) { outcome } else { Outcome::Closed }
@@ -158,7 +145,7 @@ impl Menu {
         }
         let groups = find_units(&self.name, per);
         if entered && let Some(first) = groups.first().and_then(|g| g.units.first()) {
-            *outcome = Outcome::Unit(first.clone());
+            *outcome = Outcome::Chose(first.clone());
         }
         if groups.is_empty() {
             ui.label("There is no unit like that");
@@ -177,7 +164,7 @@ impl Menu {
                             None => button,
                         };
                         if button.clicked() {
-                            *outcome = Outcome::Unit(unit);
+                            *outcome = Outcome::Chose(unit);
                         }
                     }
                 });
@@ -193,13 +180,13 @@ impl Menu {
             ui.label(offer.otherwise);
         }
         ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
-            for (i, choice) in offer.choices.iter().enumerate() {
+            for choice in &offer.choices {
                 let about = RichText::new(&choice.about).small().weak();
                 let text = RichText::new(&choice.text).monospace();
                 let button = Button::selectable(false, text).right_text(about).truncate();
                 let response = ui.add_sized(vec2(ui.available_width(), 22.0), button);
                 if response.clicked() {
-                    *outcome = Outcome::Chose(i);
+                    *outcome = Outcome::Chose(choice.text.clone());
                 }
             }
         });
@@ -210,14 +197,17 @@ impl Menu {
             let field = TextEdit::singleline(&mut self.name).hint_text("Another name").desired_width(120.0);
             let field = ui.add(field);
             let name = self.name.trim();
-            let good = !name.is_empty() && problem(name).is_none();
+            let good = engine::check_name(name).is_ok();
             let entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             if (ui.add_enabled(good, Button::new("Store")).clicked() || entered) && good {
-                *outcome = Outcome::Named(name.into());
+                *outcome = Outcome::Chose(name.into());
             }
         });
-        if let Some(problem) = Some(self.name.trim()).filter(|n| !n.is_empty()).and_then(problem) {
-            ui.add(Label::new(RichText::new(problem).small().color(ui.visuals().error_fg_color)).wrap());
+        let name = self.name.trim();
+        if let Err(problem) = engine::check_name(name)
+            && !name.is_empty()
+        {
+            ui.add(Label::new(RichText::new(problem.to_string()).small().color(ui.visuals().error_fg_color)).wrap());
         }
     }
 }

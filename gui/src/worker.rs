@@ -1,26 +1,20 @@
 //! Runs calculations away from whatever draws the window, which some take long enough to
 //! freeze. They go back and forth as plain data, as on the web nothing can be shared.
 
+use crate::lane::Lane;
 use eframe::egui::Context;
-use engine::{DEFAULT_DIGITS, Session};
+use engine::{ANSWER, DEFAULT_DIGITS, Session};
 use serde::{Deserialize, Serialize};
-use std::cell::OnceCell;
+use std::time::Duration;
 
-#[cfg(not(target_arch = "wasm32"))]
-#[path = "lane/thread.rs"]
-mod lane;
-#[cfg(target_arch = "wasm32")]
-#[path = "lane/web.rs"]
-pub mod lane;
-
-use lane::Lane;
-
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub enum Request {
     Enter(String),
     Form(usize),
     NextForm,
     PreviousForm,
+    /// Changes between the decimal and the simplest form.
+    ToggleDecimal,
     Unit(usize),
     NextUnit,
     PreviousUnit,
@@ -29,15 +23,20 @@ pub enum Request {
     Restore(String),
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub enum Task {
     Do(Request),
     /// Works out some text with these stored values, without changing anything.
-    Preview { values: String, text: String },
+    Preview {
+        values: String,
+        text: String,
+    },
     /// Writes out these stored values.
     List(String),
     /// Goes back to these stored values after something went wrong.
     Recover(String),
+    /// Keeps these stored values without trying to use them.
+    SetAside(String),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -66,7 +65,7 @@ pub struct Preview {
     pub text: String,
     /// Its simplest form, or nothing if it isn't a finished expression.
     pub result: Option<String>,
-    /// The units it could be shown in, starting with the one it is in.
+    /// The units it could be converted to, starting with the one it is in.
     pub units: Vec<String>,
 }
 
@@ -80,6 +79,12 @@ pub struct State {
     /// The units that it can be shown in.
     pub units: Vec<String>,
     pub unit: usize,
+    /// The units that the last answer can be converted to.
+    pub conversions: Vec<String>,
+    /// Its digits, to type in, if there are any.
+    pub decimal: Option<String>,
+    /// Whether `ans` stands for anything.
+    pub has_answer: bool,
     /// What there are stored values for.
     pub names: Vec<String>,
 }
@@ -97,7 +102,7 @@ pub struct View {
 impl State {
     fn of(session: &Session) -> State {
         let view = |v: &engine::View| View {
-            label: v.label.into(),
+            label: v.label().into(),
             text: v.text.clone(),
             number: v.number.clone(),
             input: v.input.clone(),
@@ -108,6 +113,9 @@ impl State {
             form: session.form(),
             units: session.units(),
             unit: session.unit(),
+            conversions: session.conversions(),
+            decimal: session.decimal().map(String::from),
+            has_answer: session.has_answer(),
             names: session.names().into_iter().map(String::from).collect(),
         }
     }
@@ -142,7 +150,7 @@ impl Calculator {
                 self.recall(values);
                 let mut session = self.session.clone();
                 let result = session.enter(&text).ok().map(|views| views[0].text.clone());
-                let units = if result.is_some() { session.units() } else { vec![] };
+                let units = if result.is_some() { session.conversions() } else { vec![] };
                 Answer::Preview(Preview { text, result, units })
             }
             Task::List(values) => {
@@ -152,6 +160,10 @@ impl Calculator {
             }
             Task::Recover(values) => {
                 self.recall(values);
+                Answer::Recovered
+            }
+            Task::SetAside(values) => {
+                self.session.set_aside(&values);
                 Answer::Recovered
             }
         }
@@ -181,6 +193,7 @@ impl Calculator {
             Request::Form(i) => session.select_form(i),
             Request::NextForm => session.next(),
             Request::PreviousForm => session.previous(),
+            Request::ToggleDecimal => session.toggle_decimal(),
             Request::NextUnit => session.next_unit(),
             Request::PreviousUnit => session.previous_unit(),
             Request::MoreDigits => session.more_digits(),
@@ -189,28 +202,32 @@ impl Calculator {
     }
 }
 
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 impl Task {
     /// What to say if it brought down whatever was doing it, which had these stored values.
     pub fn failed(&self, values: &str, problem: &str) -> Answer {
         match self {
             Task::Do(request) => {
-                let names = values.lines().filter_map(|line| line.split('\t').next()).filter(|name| *name != "ans");
+                let names = || engine::saved_names(values);
                 Answer::Reply(Reply {
                     entered: matches!(request, Request::Enter(_)),
-                    state: State { names: names.map(String::from).collect(), ..State::default() },
+                    state: State {
+                        names: names().filter(|name| *name != ANSWER).map(String::from).collect(),
+                        has_answer: names().any(|name| name == ANSWER),
+                        ..State::default()
+                    },
                     saved: values.into(),
                     error: Some(problem.into()),
                 })
             }
-            Task::Preview { text, .. } => {
-                Answer::Preview(Preview { text: text.clone(), result: None, units: vec![] })
-            }
+            Task::Preview { text, .. } => Answer::Preview(Preview { text: text.clone(), result: None, units: vec![] }),
             Task::List(_) => Answer::Values(vec![]),
-            Task::Recover(_) => Answer::Recovered,
+            Task::Recover(_) | Task::SetAside(_) => Answer::Recovered,
         }
     }
 }
+
+/// How long a preview can take before a newer one replaces it, in seconds.
+const PATIENCE: f64 = 1.0;
 
 pub struct Worker {
     ctx: Context,
@@ -218,57 +235,67 @@ pub struct Worker {
     /// Separate, so that a slow one doesn't hold up Enter.
     previews: Lane,
     /// Only started when it is wanted.
-    lists: OnceCell<Lane>,
-    previewing: bool,
+    lists: Option<Lane>,
+    /// When the current preview was asked for.
+    asked: f64,
     /// The latest preview wanted, if there was already one being worked out.
     next: Option<Task>,
 }
 
 impl Worker {
     pub fn new(ctx: &Context) -> Worker {
-        Worker {
-            ctx: ctx.clone(),
-            requests: Lane::new(ctx),
-            previews: Lane::new(ctx),
-            lists: OnceCell::new(),
-            previewing: false,
-            next: None,
-        }
+        Worker { ctx: ctx.clone(), requests: Lane::new(ctx), previews: Lane::new(ctx), lists: None, asked: 0.0, next: None }
     }
 
-    pub fn send(&self, request: Request) {
+    pub fn send(&mut self, request: Request) {
         self.requests.send(Task::Do(request));
     }
 
-    /// Works out what `text` would give.
+    /// Gives up on the request that is being worked on.
+    pub fn stop(&mut self) {
+        self.requests.stop();
+    }
+
+    /// Forgets every request, so that there will be no more replies to them.
+    pub fn reset(&mut self) {
+        self.requests.reset();
+    }
+
+    /// Works out what `text` would give. Only the latest is still wanted.
     pub fn preview(&mut self, values: String, text: String) {
-        let task = Task::Preview { values, text };
-        if self.previewing {
-            // Only the latest is still wanted.
-            self.next = Some(task);
-        } else {
+        self.next = Some(Task::Preview { values, text });
+        self.next_preview();
+    }
+
+    fn next_preview(&mut self) {
+        if self.next.is_none() {
+            return;
+        }
+        let now = self.ctx.input(|i| i.time);
+        if self.previews.is_busy() {
+            let left = self.asked + PATIENCE - now;
+            if left > 0.0 {
+                self.ctx.request_repaint_after(Duration::from_secs_f64(left));
+                return;
+            }
+            self.previews.reset();
+        }
+        if let Some(task) = self.next.take() {
             self.previews.send(task);
-            self.previewing = true;
+            self.asked = now;
         }
     }
 
     /// Works out how to write each stored value.
-    pub fn list(&self, values: String) {
-        self.lists.get_or_init(|| Lane::new(&self.ctx)).send(Task::List(values));
+    pub fn list(&mut self, values: String) {
+        let lists = self.lists.get_or_insert_with(|| Lane::new(&self.ctx));
+        lists.reset();
+        lists.send(Task::List(values));
     }
 
     pub fn receive(&mut self) -> Option<Answer> {
-        if let Some(answer) = self.requests.receive().or_else(|| self.lists.get()?.receive()) {
-            return Some(answer);
-        }
-        let answer = self.previews.receive()?;
-        if matches!(answer, Answer::Preview(_)) {
-            self.previewing = false;
-            if let Some(task) = self.next.take() {
-                self.previews.send(task);
-                self.previewing = true;
-            }
-        }
-        Some(answer)
+        let answer = self.requests.receive().or_else(|| self.lists.as_mut()?.receive()).or_else(|| self.previews.receive());
+        self.next_preview();
+        answer
     }
 }

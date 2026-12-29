@@ -40,7 +40,7 @@ impl CostModel<u64> for Simplest {
             "Num" => digits(&eg.value_to_base::<EggQ>(node.children[0]).0),
             "PowQ" => exponent_cost(&eg.value_to_base::<EggQ>(node.children[1]).0),
             "Pow" => 2,
-            "Ln" | "Sin" | "Cos" | "Tan" | "Asin" | "Acos" | "Atan" | "Sinh" | "Cosh" | "Tanh" => 3,
+            head if Func::from_head(head).is_some() => 3,
             _ => 1,
         }
     }
@@ -70,21 +70,7 @@ fn to_egg(x: &Expr) -> String {
             Expr::Num(q) => format!("(PowQ {} {})", to_egg(b), rational(q)),
             _ => format!("(Pow {} {})", to_egg(b), to_egg(e)),
         },
-        Expr::Call(f, a) => {
-            let head = match f {
-                Func::Ln => "Ln",
-                Func::Sin => "Sin",
-                Func::Cos => "Cos",
-                Func::Tan => "Tan",
-                Func::Asin => "Asin",
-                Func::Acos => "Acos",
-                Func::Atan => "Atan",
-                Func::Sinh => "Sinh",
-                Func::Cosh => "Cosh",
-                Func::Tanh => "Tanh",
-            };
-            format!("({head} {})", to_egg(a))
-        }
+        Expr::Call(f, a) => format!("({} {})", f.head(), to_egg(a)),
     }
 }
 
@@ -103,7 +89,6 @@ fn read_rational(dag: &TermDag, id: TermId) -> Option<Q> {
 fn from_egg(dag: &TermDag, id: TermId) -> Option<Expr> {
     let Term::App(head, args) = dag.get(id) else { return None };
     let arg = |i: usize| from_egg(dag, args[i]);
-    let call = |f| Some(Expr::call(f, arg(0)?));
     match head.as_str() {
         "Num" => Some(Expr::Num(read_rational(dag, args[0])?)),
         "Pi" => Some(Expr::Pi),
@@ -112,23 +97,12 @@ fn from_egg(dag: &TermDag, id: TermId) -> Option<Expr> {
         "Mul" => Some(Expr::Mul(vec![arg(0)?, arg(1)?])),
         "Pow" => Some(arg(0)?.pow(arg(1)?)),
         "PowQ" => Some(arg(0)?.powq(read_rational(dag, args[1])?)),
-        "Ln" => call(Func::Ln),
-        "Sin" => call(Func::Sin),
-        "Cos" => call(Func::Cos),
-        "Tan" => call(Func::Tan),
-        "Asin" => call(Func::Asin),
-        "Acos" => call(Func::Acos),
-        "Atan" => call(Func::Atan),
-        "Sinh" => call(Func::Sinh),
-        "Cosh" => call(Func::Cosh),
-        "Tanh" => call(Func::Tanh),
-        _ => None,
+        head => Some(Expr::call(Func::from_head(head)?, arg(0)?)),
     }
 }
 
 fn has_root(x: &Expr) -> bool {
-    matches!(x, Expr::Pow(_, e) if matches!(&**e, Expr::Num(q) if !q.is_integer()))
-        || x.children().into_iter().any(has_root)
+    matches!(x, Expr::Pow(_, e) if matches!(&**e, Expr::Num(q) if !q.is_integer())) || x.children().into_iter().any(has_root)
 }
 
 /// Whether a root of a plain number appears, or the cosine or so of a fraction of π,
@@ -168,8 +142,7 @@ fn undoes(f: Func, arg: &Expr) -> bool {
         Expr::Mul(xs) if xs.len() == 2 && matches!(&xs[0], Expr::Num(q) if q.is_integer()) => &xs[1],
         x => x,
     };
-    matches!(f, Func::Sin | Func::Cos | Func::Tan)
-        && matches!(inner, Expr::Call(Func::Asin | Func::Acos | Func::Atan, _))
+    matches!(f, Func::Sin | Func::Cos | Func::Tan) && matches!(inner, Expr::Call(Func::Asin | Func::Acos | Func::Atan, _))
 }
 
 /// The cost of one specific tree, on the extractor's scale plus
@@ -205,11 +178,12 @@ pub fn cost(x: &Expr) -> u64 {
         Expr::Call(f, a) => {
             // −sin(3) rather than sin(−3)
             let inverse = matches!(f, Func::Ln | Func::Asin | Func::Acos | Func::Atan);
-            let negative = !inverse && match &**a {
-                Expr::Num(q) => q.is_negative(),
-                Expr::Mul(xs) => matches!(&xs[0], Expr::Num(q) if q.is_negative()),
-                _ => false,
-            };
+            let negative = !inverse
+                && match &**a {
+                    Expr::Num(q) => q.is_negative(),
+                    Expr::Mul(xs) => matches!(&xs[0], Expr::Num(q) if q.is_negative()),
+                    _ => false,
+                };
             3 + cost(a) + if undoes(*f, a) { 20 } else { 0 } + if negative { 3 } else { 0 }
         }
     }
@@ -268,4 +242,21 @@ fn search(seeds: &[Expr], parts: &[Vec<Expr>], positive: &[Expr]) -> Result<Vec<
     let mut dag = TermDag::default();
     let variants = extractor.extract_variants(&eg, &mut dag, root, VARIANTS);
     Ok(variants.iter().filter_map(|(_, t)| from_egg(&dag, *t)).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::expr::ratio;
+
+    #[test]
+    fn everything_survives_the_search() {
+        let half = Expr::Num(ratio(-1, 2));
+        let calls = Func::ALL.map(|f| Expr::call(f, Expr::Pi));
+        let others = [half.clone(), Expr::E, Expr::Pi.powq(ratio(1, 3)), Expr::E.pow(Expr::Pi), Expr::Add(vec![Expr::Pi, half])];
+        for x in calls.into_iter().chain(others) {
+            let found = search(std::slice::from_ref(&x), &[], &[]).unwrap();
+            assert!(found.iter().any(|y| y.tidy() == x.tidy()), "{x}: {found:?}");
+        }
+    }
 }
