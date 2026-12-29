@@ -1,8 +1,7 @@
 //! Treats what is typed as items rather than characters, so that `floor(` is one step for the
 //! cursor and is deleted at once. Positions are in characters.
 
-use engine::edit::{Kind, divided, is_single, pieces};
-use engine::units;
+use engine::edit::{self, Kind, divided, is_single, pieces};
 use std::ops::Range;
 
 /// Stands for something that hasn't been typed yet.
@@ -177,7 +176,7 @@ pub fn multiply(before: &str, insert: Insert, implied: bool) -> Option<String> {
         return Some(format!("{rest}{}{units}", typed(rest, insert, "")));
     }
     if !is_whole {
-        return Some(format!("{value}{units} *{}", units::typed(unit)));
+        return Some(format!("{value}{units} *{}", edit::typed(unit)));
     }
     Some(format!("{value}{}{units}", typed(value, insert, "")))
 }
@@ -200,8 +199,8 @@ pub fn typed(before: &str, insert: Insert, after: &str) -> String {
             _ => power.into(),
         },
         // The space is only wanted after a number or the like.
-        Insert::Unit(unit) if before.is_empty() || before.ends_with([' ', '(', '/']) => units::typed(unit).trim_start().into(),
-        Insert::Unit(unit) => units::typed(unit),
+        Insert::Unit(unit) if before.is_empty() || before.ends_with([' ', '(', '/']) => edit::typed(unit).trim_start().into(),
+        Insert::Unit(unit) => edit::typed(unit),
         Insert::Per(unit) => {
             let something = before.trim_end().chars().last().is_some_and(|c| !"+-−*×·/÷^(,=".contains(c));
             format!("{}{}", if something { "" } else { "1" }, per(unit))
@@ -219,7 +218,7 @@ pub fn typed(before: &str, insert: Insert, after: &str) -> String {
 }
 
 fn per(unit: &str) -> String {
-    units::divided_by(unit).unwrap_or_else(|| format!("/{unit}"))
+    edit::divided_by(unit).unwrap_or_else(|| format!("/{unit}"))
 }
 
 /// What goes on either side of the selection for something that works on it. `None` for what
@@ -232,7 +231,7 @@ pub fn wrap(before: &str, selected: &str, insert: Insert, after: &str) -> Option
         Insert::Text("(") => ("(".into(), ")".into()),
         Insert::After(text) => bracket("", text),
         Insert::Raise(text) => bracket(text, ""),
-        Insert::Unit(unit) => match units::typed(unit) {
+        Insert::Unit(unit) => match edit::typed(unit) {
             text if text.starts_with(' ') => bracket("", &text),
             text => bracket(&text, ""),
         },

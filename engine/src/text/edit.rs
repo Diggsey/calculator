@@ -3,9 +3,12 @@
 
 use crate::Error;
 use crate::quantity::functions;
-use crate::quantity::units::{Unit, is_unit};
+use crate::quantity::units::{BEFORE, Unit};
 use crate::session::ANSWER;
-use crate::text::parser::{self, Join, Lexeme, Syntax};
+use crate::text::eval::{self, Vars};
+use crate::text::lexer::{self, Lexeme};
+use crate::text::parser;
+use crate::text::syntax::{Join, Syntax};
 
 /// What part of some text is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,7 +45,7 @@ pub fn pieces(text: &str) -> Vec<Piece<'_>> {
     let mut out = vec![];
     let mut rest = text;
     while !rest.is_empty() {
-        let (lexeme, length) = parser::scan(rest);
+        let (lexeme, length) = lexer::scan(rest);
         let (text, after) = rest.split_at(length);
         rest = after;
         let kind = match lexeme {
@@ -133,6 +136,22 @@ fn last_outside(text: &str, wanted: impl Fn(char) -> bool) -> Option<usize> {
         }
     }
     None
+}
+
+/// What to type to give a number this unit. Nearly all go after it.
+pub fn typed(symbol: &str) -> String {
+    if symbol == BEFORE { format!("{symbol} ") } else { format!(" {symbol}") }
+}
+
+/// What to type after a number to divide it by this unit. `None` if nothing can be.
+pub fn divided_by(symbol: &str) -> Option<String> {
+    let text = format!("/{}", if symbol.contains(['/', '·', ' ', '*']) { format!("({symbol})") } else { symbol.into() });
+    eval::quantity(&format!("1{text}"), &Vars::new()).is_ok().then_some(text)
+}
+
+/// Whether all of this is a unit, such as `km` or `kg/(m s^2)`.
+fn is_unit(text: &str) -> bool {
+    eval::unit(text).is_ok_and(|unit| !unit.is_none())
 }
 
 #[cfg(test)]

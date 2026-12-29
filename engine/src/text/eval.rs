@@ -5,8 +5,10 @@ use crate::exact::canon::canon;
 use crate::exact::expr::{Expr, int, ratio};
 use crate::quantity::Quantity;
 use crate::quantity::functions;
-use crate::quantity::units::{self, Unit};
-use crate::text::parser::{self, BEFORE, Join, Syntax, UnitSyntax};
+use crate::quantity::units::{self, BEFORE, Unit};
+use crate::text::lexer;
+use crate::text::parser;
+use crate::text::syntax::{Join, Syntax, UnitSyntax};
 use std::collections::BTreeMap;
 
 /// Stored values by name.
@@ -63,9 +65,9 @@ fn percent() -> Unit {
 
 fn value(node: &Syntax, vars: &Vars) -> Result<Quantity, Error> {
     Ok(match node {
-        Syntax::Number(n) => Expr::Num(parser::number(n)?).into(),
+        Syntax::Number(n) => Expr::Num(lexer::number(n)?).into(),
         Syntax::Mixed(whole, top, bottom) => {
-            Expr::Num(parser::number(whole)? + parser::number(top)? / parser::number(bottom)?).into()
+            Expr::Num(lexer::number(whole)? + lexer::number(top)? / lexer::number(bottom)?).into()
         }
         Syntax::Name(name) => named(name, vars)?,
         Syntax::Call(f, _, arguments) => {
@@ -85,7 +87,7 @@ fn value(node: &Syntax, vars: &Vars) -> Result<Quantity, Error> {
         Syntax::Measured(x, unit) => value(x, vars)?.measured_in(unit_of(unit, vars)?.check()?)?,
         Syntax::Before(n) => {
             let unit = Unit::named(BEFORE).expect("it is in the table");
-            Quantity::from(Expr::Num(parser::number(n)?)).measured_in(unit)?
+            Quantity::from(Expr::Num(lexer::number(n)?)).measured_in(unit)?
         }
         Syntax::Product(first, rest) => {
             let mut factors = vec![value(first, vars)?];

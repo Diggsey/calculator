@@ -3,4 +3,6 @@
 pub mod edit;
 pub(crate) mod eval;
 pub(crate) mod layout;
-pub(crate) mod parser;
+mod lexer;
+mod parser;
+mod syntax;

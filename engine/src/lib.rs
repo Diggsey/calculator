@@ -17,7 +17,7 @@
 //!
 //! ```text
 //! what was typed
-//!   └► Syntax              text::parser   keeps brackets and what is written together
+//!   └► Syntax              text::syntax   keeps brackets and what is written together
 //!        └► Quantity       quantity       an Expr, which is the exact value, and its unit
 //!             └► Canon     exact::canon   the one standard form, to prove things equal
 //!                  ├► Exprs    display::search   equal ways to write it ─► text

@@ -30,14 +30,14 @@ and stored values when closed, including those from more than one window.
 
 The engine, in `engine/src`, in the order that a calculation goes through it:
 
-- `text/` deals with what is written. `parser.rs` turns it into a tree, which decides what
-  divides what and what a unit applies to. `eval.rs` works that out exactly (`0.1` is 1/10),
+- `text/` deals with what is written. `lexer.rs` splits it up, and `parser.rs` turns it into
+  the tree in `syntax.rs`, which decides what divides what and what a unit applies to. `eval.rs` works that out exactly (`0.1` is 1/10),
   and `layout.rs` arranges it as fractions, powers and roots for a frontend to draw. `edit.rs`
   tells a frontend how some text splits up and what a unit added to it would go with, so that
   typing follows the same rules.
 - `quantity/` adds dimensions and kinds to numbers, and decides which can be combined.
-  Magnitudes are in base units, so nothing below it knows about units. `units.rs` lists the
-  units and prefixes, and picks which to show. `functions.rs` lists every function and
+  Magnitudes are in base units, so nothing below it knows about units. `units/` has
+  a table of units and prefixes, and picks which to show. `functions.rs` lists every function and
   constant, for the parser and for frontends to build help or buttons from.
 - `exact/` holds values. `expr.rs` is a value as it might be written, and `canon/` reduces that
   to a sum of products of irreducible parts. This decides most equalities outright, and

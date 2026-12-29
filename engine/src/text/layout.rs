@@ -3,7 +3,9 @@
 //! understands it.
 
 use crate::quantity::functions::{self, Drawn};
-use crate::text::parser::{self, BEFORE, Join, Syntax, UnitSyntax};
+use crate::quantity::units::BEFORE;
+use crate::text::parser;
+use crate::text::syntax::{Join, Syntax, UnitSyntax};
 
 /// Something to draw. Brackets that the layout makes unnecessary have been left out.
 #[derive(Clone, Debug, PartialEq)]

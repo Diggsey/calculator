@@ -77,7 +77,7 @@ fn divisors() -> &'static [String] {
     static UNITS: OnceLock<Vec<String>> = OnceLock::new();
     UNITS.get_or_init(|| {
         let units = engine::units::groups().into_iter().flat_map(|g| g.units);
-        units.filter(|u| engine::units::divided_by(u).is_some()).collect()
+        units.filter(|u| engine::edit::divided_by(u).is_some()).collect()
     })
 }
 
