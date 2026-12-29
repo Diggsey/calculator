@@ -2,10 +2,15 @@
 //!
 //! The magnitude is always in base units, so arithmetic is the same whatever units were
 //! typed. The unit is only how to show it. Nothing below this layer knows about units.
+//!
+//! A reading, such as 20 °C, is a place on a scale rather than an amount. It is held as its
+//! distance from a start that all scales for the same thing share. In a sum, where that
+//! start is has to cancel out, so one more reading must be added than taken away, giving
+//! another reading, or as many, giving a difference.
 
 use crate::canon::canon;
-use crate::expr::{Expr, Q, int, ratio};
-use crate::units::{Dimension, FREQUENCY, Unit};
+use crate::expr::{Expr, Func, Q, int, ratio};
+use crate::units::{Dimension, FREQUENCY, Scale, Unit, ratio_logarithm};
 use crate::{Error, functions};
 use num_traits::{One, Zero};
 
@@ -36,9 +41,18 @@ fn scaled(x: Expr, scale: Expr) -> Expr {
     if scale == Expr::int(1) { x } else { Expr::Mul(vec![x, scale]) }
 }
 
+/// e^(n·x)
+fn exponential(n: i64, x: Expr) -> Expr {
+    Expr::E.pow(Expr::Mul(vec![Expr::int(n), x]))
+}
+
 impl Quantity {
     /// `number` of `unit`.
     pub(crate) fn new(number: Expr, unit: Unit) -> Quantity {
+        let number = match unit.start().filter(|s| !s.is_zero()) {
+            Some(start) => Expr::Add(vec![number, Expr::Num(start)]),
+            None => number,
+        };
         let value = scaled(number, unit.scale());
         Quantity { value, dimension: unit.dimension(), kind: unit.kind(), unit }
     }
@@ -55,18 +69,22 @@ impl Quantity {
     }
 
     /// Gives a number a unit. Something that already has one is multiplied by it.
-    pub(crate) fn measured_in(self, unit: Unit) -> Quantity {
+    pub(crate) fn measured_in(self, unit: Unit) -> Res<Quantity> {
         if self.is_plain() && self.unit.is_none() {
-            return Quantity::new(self.value, unit);
+            return Ok(Quantity::new(self.value, unit));
         }
         Quantity::product(vec![self, Quantity::new(Expr::int(1), unit)])
     }
 
     /// How many of `unit` this is.
     pub(crate) fn number(&self, unit: &Unit) -> Expr {
-        match unit.scale() {
+        let number = match unit.scale() {
             Expr::Num(q) => scaled(self.value.clone(), Expr::Num(q.recip())),
             scale => scaled(self.value.clone(), scale.powq(int(-1))),
+        };
+        match unit.start().filter(|s| !s.is_zero()) {
+            Some(start) => Expr::Add(vec![number, Expr::Num(-start)]),
+            None => number,
         }
     }
 
@@ -78,13 +96,26 @@ impl Quantity {
 
     /// For messages, such as "a length (km)".
     fn describe(&self) -> String {
-        if self.is_plain() {
+        if self.is_plain() && self.kind.is_none() {
             return "a plain number".into();
         }
         let unit = self.unit.to_string();
-        match self.kind.or(self.dimension.name()) {
+        match self.reading().map(|s| s.reads).or(self.kind).or(self.dimension.name()) {
             Some(name) => format!("{name} ({unit})"),
             None => format!("a quantity in {unit}"),
+        }
+    }
+
+    /// The scale this was read on, if it is a reading.
+    pub(crate) fn reading(&self) -> Option<&'static Scale> {
+        self.unit.reading()
+    }
+
+    /// An error if this is a reading, saying what can't be done to one.
+    pub(crate) fn amount(&self, action: &str) -> Res<()> {
+        match self.reading() {
+            Some(s) => error(format!("can't {action} {}; convert it first, as in x to {}", self.describe(), s.measures)),
+            None => Ok(()),
         }
     }
 
@@ -98,7 +129,8 @@ impl Quantity {
         let kinds_differ = self.kind.is_some() && o.kind.is_some() && self.kind != o.kind;
         // Angles go with numbers, but in a larger unit radians matter: Hz isn't rad/s.
         let numbers = self.dimension.is_number() && o.dimension.is_number();
-        if (self.dimension != o.dimension && !numbers) || kinds_differ {
+        let scales_differ = self.reading().map(|s| s.reads) != o.reading().map(|s| s.reads);
+        if (self.dimension != o.dimension && !numbers) || kinds_differ || scales_differ {
             return error(format!("can't {action} {} and {}", self.describe(), o.describe()));
         }
         Ok(())
@@ -121,33 +153,69 @@ impl Quantity {
         Ok(out)
     }
 
-    pub(crate) fn sum(mut xs: Vec<Quantity>) -> Res<Quantity> {
+    /// Adds terms together, or takes away those marked true.
+    pub(crate) fn sum(mut terms: Vec<(Quantity, bool)>) -> Res<Quantity> {
+        if terms.len() == 1 {
+            return Ok(terms.remove(0).0);
+        }
+        let value = |(x, away): &(Quantity, bool)| if *away { x.value.clone().negated() } else { x.value.clone() };
+        let total = Expr::Add(terms.iter().map(value).collect());
+        let Some((reading, _)) = terms.iter().find(|(x, _)| x.reading().is_some()).cloned() else {
+            let xs: Vec<Quantity> = terms.into_iter().map(|(x, _)| x).collect();
+            return Quantity::alike(&xs, "add", total);
+        };
+        let scale = reading.reading().expect("it was found by having one");
+        let difference = Quantity::new(Expr::int(0), Unit::named(scale.difference).expect("it is in the table"));
+        let mut count = 0;
+        for (x, away) in &terms {
+            if x.reading().is_none() {
+                difference.matches(x, "").or_else(|_| {
+                    error(format!("can't add {} and {}", reading.describe(), x.describe()))
+                })?;
+            } else {
+                reading.matches(x, if *away { "subtract" } else { "add" })?;
+                count += if *away { -1 } else { 1 };
+            }
+        }
+        let mut out = match count {
+            1 => reading,
+            0 => difference,
+            _ => {
+                let what = scale.reads.split_once(' ').map_or(scale.reads, |(_, name)| name);
+                let (unit, difference, other) = (&reading.unit, scale.difference, scale.measures);
+                return error(if count > 1 {
+                    format!("can't add one {what} ({unit}) to another; add {difference}, convert to {other}, or use mean")
+                } else {
+                    format!("can't take {} from something that isn't a reading; convert it first, as in x to {other}", reading.describe())
+                });
+            }
+        };
+        out.value = total;
+        Ok(out)
+    }
+
+    pub(crate) fn product(mut xs: Vec<Quantity>) -> Res<Quantity> {
         if xs.len() == 1 {
             return Ok(xs.remove(0));
         }
-        let total = Expr::Add(xs.iter().map(|x| x.value.clone()).collect());
-        Quantity::alike(&xs, "add", total)
-    }
-
-    pub(crate) fn product(mut xs: Vec<Quantity>) -> Quantity {
-        if xs.len() == 1 {
-            return xs.remove(0);
-        }
+        xs.iter().try_for_each(|x| x.amount("multiply or divide"))?;
         let value = Expr::Mul(xs.iter().map(|x| x.value.clone()).collect());
         let mut with_units = xs.into_iter().filter(|x| !x.is_plain());
-        let Some(mut out) = with_units.next() else { return value.into() };
+        let Some(mut out) = with_units.next() else { return Ok(value.into()) };
         for x in with_units {
             out.dimension = out.dimension.times(&x.dimension);
             out.unit = out.unit.times(&x.unit);
             out.kind = None;
         }
+        out.dimension.check()?;
         out.value = value;
-        out
+        Ok(out)
     }
 
-    pub(crate) fn negated(mut self) -> Quantity {
+    pub(crate) fn negated(mut self) -> Res<Quantity> {
+        self.amount("negate")?;
         self.value = self.value.negated();
-        self
+        Ok(self)
     }
 
     pub(crate) fn inverse(self) -> Res<Quantity> {
@@ -155,6 +223,7 @@ impl Quantity {
     }
 
     fn powq(self, k: &Q) -> Res<Quantity> {
+        self.amount(if *k == int(-1) { "divide by" } else { "raise to a power" })?;
         let value = self.value.powq(k.clone());
         let dimension = self.dimension.power(k);
         // Joining it to nothing gives fractional powers a chance to be tidied.
@@ -162,6 +231,7 @@ impl Quantity {
         if dimension.is_none() || (dimension.is_number() && !dimension.angle().is_integer()) {
             return Ok(value.into());
         }
+        dimension.check()?;
         if !unit.is_reasonable() {
             return Err(Error::TooLarge);
         }
@@ -182,12 +252,74 @@ impl Quantity {
 
     /// a − b·⌊a/b⌋
     pub(crate) fn remainder(self, by: Quantity) -> Res<Quantity> {
+        self.amount("find a remainder of")?;
         let value = functions::remainder(&self.value, &by.value)?;
         Quantity::alike(&[self, by], "find a remainder of", value)
     }
 
+    /// The amount that a reading stands for, such as a power for a level.
+    fn measured(self, scale: &Scale) -> Quantity {
+        let value = match scale.logarithm {
+            Some(n) => exponential(n, self.value),
+            None => self.value,
+        };
+        Quantity::new(value, Unit::named(scale.measures).expect("it is in the table"))
+    }
+
+    /// Takes the logarithm that a gain or level is held as, for a ratio or power.
+    fn logarithm(&self, n: i64, unit: Unit) -> Res<Quantity> {
+        if canon(&self.value)?.sign()? <= 0 {
+            return error(format!("only something above zero can be converted to {unit}"));
+        }
+        let value = Expr::Mul(vec![Expr::Num(ratio(1, n)), Expr::call(Func::Ln, self.value.clone())]);
+        Ok(Quantity { value, dimension: unit.dimension(), kind: None, unit })
+    }
+
     /// The same thing in another unit, which may be one for a different kind of thing.
-    pub(crate) fn to(mut self, unit: Unit) -> Res<Quantity> {
+    pub(crate) fn to(self, unit: Unit) -> Res<Quantity> {
+        let hint = if self.is_plain() && unit.dimension().is_gain() || self.dimension.is_gain() && unit.dimension().is_none() {
+            "; say which ratio it is, with power_ratio or amplitude_ratio"
+        } else {
+            ""
+        };
+        let refuse = |from: &Quantity, unit: &Unit| {
+            let target = Quantity::new(Expr::int(1), unit.clone());
+            error(format!("can't convert {} to {}{hint}", from.describe(), target.describe()))
+        };
+        match (self.reading(), unit.reading()) {
+            (None, None) => {}
+            (Some(a), Some(b)) if a.reads == b.reads => return Ok(Quantity { unit, ..self }),
+            (Some(a), None) if !unit.is_difference() => {
+                let amount = self.clone().measured(a);
+                if amount.dimension != unit.dimension() {
+                    return refuse(&self, &unit);
+                }
+                return amount.to(unit);
+            }
+            (None, Some(b)) if !self.unit.is_difference() => {
+                let amount = Unit::named(b.measures).expect("it is in the table");
+                if self.dimension != amount.dimension() {
+                    return refuse(&self, &unit);
+                }
+                return match b.logarithm {
+                    Some(n) => self.logarithm(n, unit),
+                    None => Ok(Quantity { unit, ..self }),
+                };
+            }
+            _ => return refuse(&self, &unit),
+        }
+        match (ratio_logarithm(self.kind), ratio_logarithm(unit.kind())) {
+            (Some(n), None) if unit.dimension().is_gain() => return self.logarithm(n, unit),
+            (None, Some(n)) if self.dimension.is_gain() => return Ok(Quantity::new(exponential(n, self.value), unit)),
+            // Powers go as the square of amplitudes.
+            (Some(a), Some(b)) if a != b => return Ok(Quantity::new(self.value.powq(ratio(b, a)), unit)),
+            _ => {}
+        }
+        self.rescaled(unit, refuse)
+    }
+
+    /// As `to`, between two units that are both for amounts.
+    fn rescaled(mut self, unit: Unit, refuse: impl Fn(&Quantity, &Unit) -> Res<Quantity>) -> Res<Quantity> {
         let target = unit.dimension();
         if self.dimension != target {
             let (from, to) = (self.dimension.angle(), target.angle());
@@ -204,8 +336,7 @@ impl Quantity {
                 (either && self.kind.is_none() && unit.kind().is_none()).then(Q::one)
             };
             let Some(scale) = scale else {
-                let target = Quantity::new(Expr::int(1), unit);
-                return error(format!("can't convert {} to {}", self.describe(), target.describe()));
+                return refuse(&self, &unit);
             };
             if !scale.is_one() {
                 let pi = Expr::Pi.powq(int(if scale == int(2) { 1 } else { -1 }));

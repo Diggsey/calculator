@@ -97,6 +97,9 @@ fn tokens(text: &str) -> Result<Vec<Token>, Error> {
         } else if c == '*' && chars.get(i + 1) == Some(&'*') {
             out.push(Token::Op('^'));
             i += 2;
+        } else if matches!(c, 'Δ' | '∆') && chars.get(i + 1) == Some(&'°') && matches!(chars.get(i + 2), Some('C' | 'F')) {
+            out.push(Token::Name(format!("Δ°{}", chars[i + 2])));
+            i += 3;
         } else if c == '°' {
             // °C is a unit of its own, not degrees times coulombs.
             let scale = chars.get(i + 1).filter(|c| matches!(c, 'C' | 'F'));
@@ -176,7 +179,7 @@ impl Parser<'_> {
                 Unit::named("%")
             } else if self.eat('/') { self.unit()?.map(|u| u.power(&int(-1))) } else { self.unit()? };
             match unit {
-                Some(unit) => x = x.to(unit)?,
+                Some(unit) => x = x.to(unit.check()?)?,
                 None => return error("'to' needs a unit after it, as in 5 km to m"),
             }
         }
@@ -274,12 +277,12 @@ impl Parser<'_> {
 
     fn sum(&mut self) -> Result<Quantity, Error> {
         self.deeper()?;
-        let mut terms = vec![self.product()?];
+        let mut terms = vec![(self.product()?, false)];
         loop {
             if self.eat('+') {
-                terms.push(self.product()?);
+                terms.push((self.product()?, false));
             } else if self.eat('-') {
-                terms.push(self.product()?.negated());
+                terms.push((self.product()?, true));
             } else {
                 break;
             }
@@ -297,7 +300,7 @@ impl Parser<'_> {
                 factors.push(self.unary()?.inverse()?);
             } else if self.tokens.get(self.at) == Some(&Token::Name("mod".into())) {
                 self.at += 1;
-                let left = Quantity::product(std::mem::take(&mut factors));
+                let left = Quantity::product(std::mem::take(&mut factors))?;
                 factors.push(left.remainder(self.unary()?)?);
             } else if matches!(
                 self.tokens.get(self.at),
@@ -309,12 +312,12 @@ impl Parser<'_> {
                 if matches!(self.tokens[self.at], Token::Num(_)) {
                     return error("missing operator before a number");
                 }
-                factors.push(self.power()?);
+                factors.push(self.power(false)?);
             } else {
                 break;
             }
         }
-        Ok(Quantity::product(factors))
+        Quantity::product(factors)
     }
 
     fn unary(&mut self) -> Result<Quantity, Error> {
@@ -326,19 +329,23 @@ impl Parser<'_> {
                 break;
             }
         }
-        let x = self.power()?;
-        Ok(if negative { x.negated() } else { x })
+        self.power(negative)
     }
 
-    fn power(&mut self) -> Result<Quantity, Error> {
+    /// `negative` is whether there was a minus sign before this.
+    fn power(&mut self, negative: bool) -> Result<Quantity, Error> {
         self.deeper()?;
         let base = self.postfix()?;
         let mut x = if self.eat('^') { base.power(&self.exponent()?)? } else { base };
+        if negative {
+            // Before the unit, as -5 °C is five below zero and not the opposite of 5 °C.
+            x = x.negated()?;
+        }
         // A unit binds to the number before it: 10 m / 2 s is 5 m/s.
         if !self.in_exponent
             && let Some(unit) = self.unit()?
         {
-            x = x.measured_in(unit);
+            x = x.measured_in(unit.check()?)?;
         }
         self.depth -= 1;
         Ok(x)
@@ -360,7 +367,7 @@ impl Parser<'_> {
                 if !operator && matches!(next, Some(Token::Name(_) | Token::Num(_) | Token::Op('(' | '√'))) {
                     return error("% means percent, as in 20% * 50; for a remainder, write 7 mod 3");
                 }
-                x = x.measured_in(Unit::named("%").expect("% is in the table"));
+                x = x.measured_in(Unit::named("%").expect("% is in the table"))?;
             } else if let Some(Token::Raised(n)) = self.tokens.get(self.at) {
                 x = x.power(&Expr::int(*n).into())?;
                 self.at += 1;
@@ -418,7 +425,7 @@ impl Parser<'_> {
         if Unit::named(name).is_some() {
             // One of whatever unit starts here.
             self.at -= 1;
-            let unit = self.unit()?.expect("there is a unit here");
+            let unit = self.unit()?.expect("there is a unit here").check()?;
             return Ok(Quantity::new(Expr::int(1), unit));
         }
         match self.vars.get(name) {

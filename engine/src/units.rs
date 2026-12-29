@@ -3,15 +3,17 @@
 //! Each unit is an exact multiple of the base units for its dimension. The tables are
 //! public so that frontends can offer units to choose from.
 
-use crate::expr::{Expr, Q, int};
+use crate::Error;
+use crate::expr::{Expr, Func, Q, int, ratio};
 use num_traits::{One, Signed, ToPrimitive, Zero};
 use std::fmt;
 
 /// The SI base units, then others that have to be tracked for the same reason: without
 /// them, bytes per second times seconds would be a plain number.
-const BASES: usize = 9;
-const BASE_SYMBOLS: [&str; BASES] = ["m", "kg", "s", "A", "K", "mol", "cd", "rad", "bit"];
+const BASES: usize = 10;
+const BASE_SYMBOLS: [&str; BASES] = ["m", "kg", "s", "A", "K", "mol", "cd", "rad", "bit", "Np"];
 const ANGLE: usize = 7;
+const GAIN: usize = 9;
 
 /// Exponents of the base units, in the order of `BASE_SYMBOLS`. Boxed because the parser
 /// holds several of these for every level of brackets.
@@ -43,6 +45,19 @@ impl Dimension {
         &self.0[ANGLE]
     }
 
+    /// Gains are logarithms, so one times another means nothing.
+    pub(crate) fn check(&self) -> Result<(), Error> {
+        let gain = &self.0[GAIN];
+        if gain.is_integer() && gain.abs() <= Q::one() {
+            return Ok(());
+        }
+        Err(Error::Units("gains such as dB can't be multiplied together or raised to a power".into()))
+    }
+
+    pub(crate) fn is_gain(&self) -> bool {
+        *self == Dimension::new(LOG_RATIO)
+    }
+
     pub(crate) fn without_angle(&self) -> Dimension {
         let mut out = self.clone();
         out.0[ANGLE] = Q::zero();
@@ -62,7 +77,7 @@ impl Dimension {
     /// The product of base units with this dimension.
     fn base_unit(&self) -> Unit {
         // Masses are usually written first, as in kg·m.
-        let parts = [1, 0, 2, 3, 4, 5, 6, 7, 8].into_iter().filter(|i| !self.0[*i].is_zero());
+        let parts = [1, 0, 2, 3, 4, 5, 6, 7, 8, 9].into_iter().filter(|i| !self.0[*i].is_zero());
         let symbol = |i: usize| Symbol::find(BASE_SYMBOLS[i]).expect("base units are in the table");
         Unit(parts.map(|i| (symbol(i), self.0[i].clone())).collect())
     }
@@ -70,7 +85,7 @@ impl Dimension {
 
 /// The powers for something made only of SI base units.
 const fn si(p: [i64; 7]) -> [i64; BASES] {
-    [p[0], p[1], p[2], p[3], p[4], p[5], p[6], 0, 0]
+    [p[0], p[1], p[2], p[3], p[4], p[5], p[6], 0, 0, 0]
 }
 
 const NAMES: &[([i64; BASES], &str)] = &[
@@ -94,11 +109,12 @@ const NAMES: &[([i64; BASES], &str)] = &[
     (si([0, 0, 1, 1, 0, 0, 0]), "an electric charge"),
     (si([2, 1, -3, -1, 0, 0, 0]), "a voltage"),
     (si([2, 1, -3, -2, 0, 0, 0]), "a resistance"),
-    ([0, 0, 0, 0, 0, 0, 0, 1, 0], "an angle"),
-    ([0, 0, 0, 0, 0, 0, 0, 2, 0], "a solid angle"),
-    ([0, 0, -1, 0, 0, 0, 0, 1, 0], "an angular velocity"),
-    ([0, 0, 0, 0, 0, 0, 0, 0, 1], "an amount of information"),
-    ([0, 0, -1, 0, 0, 0, 0, 0, 1], "a data rate"),
+    ([0, 0, 0, 0, 0, 0, 0, 1, 0, 0], "an angle"),
+    ([0, 0, 0, 0, 0, 0, 0, 2, 0, 0], "a solid angle"),
+    ([0, 0, -1, 0, 0, 0, 0, 1, 0, 0], "an angular velocity"),
+    ([0, 0, 0, 0, 0, 0, 0, 0, 1, 0], "an amount of information"),
+    ([0, 0, -1, 0, 0, 0, 0, 0, 1, 0], "a data rate"),
+    ([0, 0, 0, 0, 0, 0, 0, 0, 0, 1], "a gain"),
 ];
 
 pub struct Prefix {
@@ -166,23 +182,51 @@ pub struct NamedUnit {
     pub takes_prefixes: bool,
     powers: [i64; BASES],
     size: Size,
+    /// Set for a scale that readings are taken on, such as °C.
+    pub(crate) scale: Option<Scale>,
 }
 
-/// numerator/denominator · 10^power_of_ten · π^power_of_pi, in base units.
+/// How readings on a scale relate to other quantities. Two readings can be subtracted but
+/// not added, as 20 °C + 20 °C would depend on where the scale starts.
+pub(crate) struct Scale {
+    /// What is read. Readings of the same thing can be compared whatever scale they are on.
+    pub reads: &'static str,
+    /// The unit for the difference between two readings.
+    pub difference: &'static str,
+    /// The ordinary quantity that a reading can be converted to and from.
+    pub measures: &'static str,
+    /// Added to a reading, in hundredths, to count from the start that all scales share.
+    start: i64,
+    /// For levels, how many times the logarithm of the quantity goes into the logarithm of
+    /// an amplitude: 2 for powers. Temperatures aren't logarithms.
+    pub logarithm: Option<i64>,
+}
+
+/// What a ratio of powers or of amplitudes is called, and the same number as in `Scale`.
+const RATIOS: [(&str, i64); 2] = [("power ratio", 2), ("amplitude ratio", 1)];
+
+/// The number of times the logarithm of a ratio of this kind contains a gain.
+pub(crate) fn ratio_logarithm(kind: Option<&str>) -> Option<i64> {
+    RATIOS.iter().find(|(name, _)| kind == Some(name)).map(|(_, n)| *n)
+}
+
+/// numerator/denominator · 10^power_of_ten · π^power_of_pi · ln(10)^power_of_ln_ten, in
+/// base units.
 #[derive(Clone, Copy)]
 struct Size {
     numerator: i64,
     denominator: i64,
     power_of_ten: i32,
     power_of_pi: i32,
+    power_of_ln_ten: i32,
 }
 
 const fn times_ten(numerator: i64, power_of_ten: i32) -> Size {
-    Size { numerator, denominator: 1, power_of_ten, power_of_pi: 0 }
+    Size { numerator, denominator: 1, power_of_ten, power_of_pi: 0, power_of_ln_ten: 0 }
 }
 
 const fn of_pi(numerator: i64, denominator: i64) -> Size {
-    Size { numerator, denominator, power_of_ten: 0, power_of_pi: 1 }
+    Size { numerator, denominator, power_of_ten: 0, power_of_pi: 1, power_of_ln_ten: 0 }
 }
 
 type Sizes = &'static [&'static str];
@@ -190,13 +234,13 @@ type Sizes = &'static [&'static str];
 /// An SI unit, equal to the product of base units.
 const fn unit(symbol: &'static str, name: &'static str, powers: [i64; BASES], sizes: Sizes) -> NamedUnit {
     let size = times_ten(1, 0);
-    NamedUnit { symbol, aliases: &[], name, kind: None, sizes, takes_prefixes: true, powers, size }
+    NamedUnit { symbol, aliases: &[], name, kind: None, sizes, takes_prefixes: true, powers, size, scale: None }
 }
 
 /// A unit from outside the SI, without prefixes.
 const fn other(symbol: &'static str, name: &'static str, powers: [i64; BASES], size: Size) -> NamedUnit {
     let sizes: Sizes = &[""];
-    NamedUnit { symbol, aliases: &[], name, kind: None, sizes, takes_prefixes: false, powers, size }
+    NamedUnit { symbol, aliases: &[], name, kind: None, sizes, takes_prefixes: false, powers, size, scale: None }
 }
 
 impl NamedUnit {
@@ -222,10 +266,16 @@ impl NamedUnit {
         self
     }
 
+    const fn read(mut self, start: i64, scale: Scale) -> NamedUnit {
+        self.scale = Some(Scale { start, ..scale });
+        self
+    }
+
     /// Whether this is what a product of SI units should turn into.
     fn is_coherent(&self) -> bool {
         let s = self.size;
-        self.kind.is_none() && (s.numerator, s.denominator, s.power_of_ten, s.power_of_pi) == (1, 1, 0, 0)
+        let size = (s.numerator, s.denominator, s.power_of_ten, s.power_of_pi, s.power_of_ln_ten);
+        self.kind.is_none() && self.scale.is_none() && size == (1, 1, 0, 0, 0)
     }
 
     pub fn dimension(&self) -> Dimension {
@@ -246,8 +296,23 @@ const ENERGY: [i64; BASES] = si([2, 1, -2, 0, 0, 0, 0]);
 const POWER: [i64; BASES] = si([2, 1, -3, 0, 0, 0, 0]);
 const PER_SECOND: [i64; BASES] = si([0, 0, -1, 0, 0, 0, 0]);
 const DOSE: [i64; BASES] = si([2, 0, -2, 0, 0, 0, 0]);
-const PLANE_ANGLE: [i64; BASES] = [0, 0, 0, 0, 0, 0, 0, 1, 0];
-const INFORMATION: [i64; BASES] = [0, 0, 0, 0, 0, 0, 0, 0, 1];
+const PLANE_ANGLE: [i64; BASES] = [0, 0, 0, 0, 0, 0, 0, 1, 0, 0];
+const TEMPERATURE: [i64; BASES] = si([0, 0, 0, 0, 1, 0, 0]);
+const LOG_RATIO: [i64; BASES] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+
+/// A neper is a factor of e in amplitude, and 20 dB is a factor of 10.
+const DECIBEL: Size = Size { denominator: 20, power_of_ln_ten: 1, ..times_ten(1, 0) };
+const FAHRENHEIT: Size = Size { denominator: 9, ..times_ten(5, 0) };
+
+const fn thermometer(difference: &'static str) -> Scale {
+    Scale { reads: "a temperature reading", difference, measures: "K", start: 0, logarithm: None }
+}
+const POWER_LEVEL: Scale =
+    Scale { reads: "a power level", difference: "dB", measures: "W", start: 0, logarithm: Some(2) };
+const VOLTAGE_LEVEL: Scale =
+    Scale { reads: "a voltage level", difference: "dB", measures: "V", start: 0, logarithm: Some(1) };
+
+const INFORMATION: [i64; BASES] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 0];
 
 #[rustfmt::skip]
 pub const UNITS: &[NamedUnit] = &[
@@ -273,9 +338,9 @@ pub const UNITS: &[NamedUnit] = &[
     unit("Wb", "weber", si([2, 1, -2, -1, 0, 0, 0]), &["", "m"]),
     unit("T", "tesla", si([0, 1, -2, -1, 0, 0, 0]), &["", "m", "µ"]),
     unit("H", "henry", si([2, 1, -2, -2, 0, 0, 0]), &["", "m", "µ"]),
-    unit("sr", "steradian", [0, 0, 0, 0, 0, 0, 0, 2, 0], &["", "m"]),
-    unit("lm", "lumen", [0, 0, 0, 0, 0, 0, 1, 2, 0], &["", "k"]),
-    unit("lx", "lux", [-2, 0, 0, 0, 0, 0, 1, 2, 0], &["", "k"]),
+    unit("sr", "steradian", [0, 0, 0, 0, 0, 0, 0, 2, 0, 0], &["", "m"]),
+    unit("lm", "lumen", [0, 0, 0, 0, 0, 0, 1, 2, 0, 0], &["", "k"]),
+    unit("lx", "lux", [-2, 0, 0, 0, 0, 0, 1, 2, 0, 0], &["", "k"]),
     unit("Hz", "hertz", PER_SECOND, &["", "k", "M", "G"]).of(FREQUENCY),
     unit("Bq", "becquerel", PER_SECOND, &["", "k", "M"]).of("radioactivity"),
     unit("Gy", "gray", DOSE, &["", "m"]).of("absorbed dose"),
@@ -289,8 +354,21 @@ pub const UNITS: &[NamedUnit] = &[
     other("arcmin", "minute of arc", PLANE_ANGLE, of_pi(1, 10_800)),
     other("arcsec", "second of arc", PLANE_ANGLE, of_pi(1, 648_000)),
     other("gon", "gradian", PLANE_ANGLE, of_pi(1, 200)).or(&["grad"]).rare(),
-    other("rpm", "revolution per minute", [0, 0, -1, 0, 0, 0, 0, 1, 0], of_pi(1, 30)),
+    other("rpm", "revolution per minute", [0, 0, -1, 0, 0, 0, 0, 1, 0, 0], of_pi(1, 30)),
     other("B", "byte", INFORMATION, times_ten(8, 0)).or(&["byte"]).prefixed(&["", "k", "M", "G", "Ki", "Mi", "Gi"]),
+
+    other("°C", "degree Celsius", TEMPERATURE, times_ten(1, 0)).or(&["degC"]).read(27_315, thermometer("Δ°C")),
+    other("°F", "degree Fahrenheit", TEMPERATURE, FAHRENHEIT).or(&["degF"]).read(45_967, thermometer("Δ°F")),
+    other("Δ°C", "difference of a degree Celsius", TEMPERATURE, times_ten(1, 0)).or(&["deltaC"]),
+    other("Δ°F", "difference of a degree Fahrenheit", TEMPERATURE, FAHRENHEIT).or(&["deltaF"]),
+
+    other("dB", "decibel", LOG_RATIO, DECIBEL),
+    other("Np", "neper", LOG_RATIO, times_ten(1, 0)),
+    other("power_ratio", "ratio of two powers", NONE, times_ten(1, 0)).of(RATIOS[0].0),
+    other("amplitude_ratio", "ratio of two amplitudes", NONE, times_ten(1, 0)).of(RATIOS[1].0),
+    other("dBm", "level in decibels above a milliwatt", LOG_RATIO, DECIBEL).read(-3_000, POWER_LEVEL),
+    other("dBW", "level in decibels above a watt", LOG_RATIO, DECIBEL).read(0, POWER_LEVEL),
+    other("dBV", "level in decibels above a volt", LOG_RATIO, DECIBEL).read(0, VOLTAGE_LEVEL),
 
     other("min", "minute", DURATION, times_ten(60, 0)),
     other("h", "hour", DURATION, times_ten(3_600, 0)).or(&["hr"]),
@@ -437,11 +515,46 @@ impl Unit {
         if !pi.is_zero() {
             rest.push(Expr::Pi.powq(pi));
         }
+        let ln_ten = total(&|s| s.unit.size.power_of_ln_ten);
+        if !ln_ten.is_zero() {
+            rest.push(Expr::call(Func::Ln, Expr::int(10)).powq(ln_ten));
+        }
         if rest.is_empty() {
             return Expr::Num(number);
         }
         rest.insert(0, Expr::Num(number));
         Expr::Mul(rest)
+    }
+
+    /// The scale this is, if it is for readings.
+    pub(crate) fn reading(&self) -> Option<&'static Scale> {
+        self.0.iter().find_map(|(s, _)| s.unit.scale.as_ref())
+    }
+
+    /// What to add to a reading so that it counts from the start of every such scale.
+    pub(crate) fn start(&self) -> Option<Q> {
+        self.reading().map(|s| ratio(s.start, 100))
+    }
+
+    /// Whether this is for differences between readings, such as Δ°C, and nothing else.
+    pub(crate) fn is_difference(&self) -> bool {
+        let [(s, _)] = &self.0[..] else { return false };
+        let of = |u: &NamedUnit| u.scale.as_ref().is_some_and(|x| x.difference == s.unit.symbol);
+        s.unit.powers == TEMPERATURE && UNITS.iter().any(of)
+    }
+
+    /// Checks that these units can go together.
+    pub(crate) fn check(self) -> Result<Unit, Error> {
+        let alone = matches!(&self.0[..], [(_, e)] if e.is_one());
+        if let Some(scale) = self.reading().filter(|_| !alone) {
+            let (s, _) = self.0.iter().find(|(s, _)| s.unit.scale.is_some()).expect("one is a scale");
+            let (unit, difference) = (s.text(), scale.difference);
+            return Err(Error::Units(format!(
+                "{unit} is for readings, so it can't be part of another unit; use {difference} for a difference"
+            )));
+        }
+        self.dimension().check()?;
+        if self.is_reasonable() { Ok(self) } else { Err(Error::TooLarge) }
     }
 
     /// Whether its powers are small enough to work with.
@@ -498,7 +611,23 @@ impl Unit {
     pub(crate) fn alternatives(&self) -> Vec<Unit> {
         let dimension = self.dimension();
         let mut out = vec![self.clone()];
+        let named = |symbols: &[&str]| symbols.iter().filter_map(|s| Unit::named(s)).collect::<Vec<_>>();
+        let scales = |wanted: &dyn Fn(&Scale) -> bool| {
+            let fits = UNITS.iter().filter(|u| u.scale.as_ref().is_some_and(wanted));
+            fits.filter_map(|u| Unit::named(u.symbol)).collect::<Vec<_>>()
+        };
+        if let Some(scale) = self.reading() {
+            out.extend(scales(&|s| s.reads == scale.reads));
+            out.extend(named(&[scale.measures]).iter().flat_map(Unit::alternatives));
+            out.retain(|u| !u.is_difference());
+            return distinct(out);
+        }
         if dimension.is_none() {
+            if ratio_logarithm(self.kind()).is_some() {
+                out.push(Unit::none());
+                out.extend(named(&["%", "dB", "Np", "power_ratio", "amplitude_ratio"]));
+                return distinct(out);
+            }
             if !self.is_none() {
                 out.extend(["%", "ppm"].into_iter().filter_map(Unit::named));
                 out.push(Unit::none());
@@ -513,7 +642,7 @@ impl Unit {
             })
         };
         let matching = |kinds: bool| {
-            UNITS.iter().filter(move |u| u.kind.is_some() == kinds).filter(|u| u.dimension() == dimension)
+            UNITS.iter().filter(move |u| u.scale.is_none() && u.kind.is_some() == kinds).filter(|u| u.dimension() == dimension)
         };
         let of_kind = |u: &&NamedUnit| u.kind == self.kind();
         out.extend(matching(true).filter(of_kind).flat_map(|u| sizes(u, Q::one())));
@@ -538,15 +667,25 @@ impl Unit {
         } else if !dimension.angle().is_zero() && !dimension.is_number() {
             out.push(dimension.without_angle().base_unit());
         }
-        let mut seen = vec![];
-        out.retain(|u| {
-            let text = u.to_string();
-            let new = !seen.contains(&text);
-            seen.push(text);
-            new
-        });
-        out
+        if dimension.is_gain() {
+            out.extend(named(&["power_ratio", "amplitude_ratio"]));
+        }
+        if !self.is_difference() {
+            out.extend(scales(&|s| Unit::named(s.measures).is_some_and(|u| u.dimension() == dimension)));
+        }
+        distinct(out)
     }
+}
+
+/// Leaves out units that are there already.
+fn distinct(units: Vec<Unit>) -> Vec<Unit> {
+    let mut out: Vec<Unit> = vec![];
+    for u in units {
+        if !out.contains(&u) {
+            out.push(u);
+        }
+    }
+    out
 }
 
 impl fmt::Debug for Unit {

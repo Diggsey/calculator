@@ -290,7 +290,7 @@ fn units_from_outside_the_si() {
     ]);
     let error = evaluate("5 km in m", &Vars::new()).unwrap_err().to_string();
     assert!(error.contains("use 'to' to convert"), "{error}");
-    for text in ["5 kmin", "5 kft", "5 °C", "in m"] {
+    for text in ["5 kmin", "5 kft", "5 m°C", "in m"] {
         assert!(evaluate(text, &Vars::new()).is_err(), "{text}");
     }
     for text in ["m^999999999", "5 km^999999999", "(5 km)^100000", "(km^900)^900", "m^(1/99999)"] {
@@ -322,5 +322,96 @@ fn every_unit_offered_can_be_used() {
                 assert_eq!(back, answer.simplest(), "{start} to {unit}");
             }
         }
+    }
+}
+
+#[test]
+fn temperatures() {
+    check(&[
+        ("20 °C to °F", "68 °F"),
+        ("-40 °C to °F", "-40 °F"),
+        ("20 degC to degF", "68 °F"),
+        ("0 °C to K", "(5463/20) K"),
+        ("0 K to °F", "(-45967/100) °F"),
+        ("5 Δ°C to K", "5 K"),
+        ("9 Δ°F to Δ°C", "5 Δ°C"),
+        ("25 °C - 20 °C", "5 Δ°C"),
+        ("25 °C - 41 °F", "20 Δ°C"),
+        ("-5 °C + 3 Δ°C", "-2 °C"),
+        ("3 Δ°C + 20 °C", "23 °C"),
+        ("20 °C + 5 K", "25 °C"),
+        // What is added and taken away can come in any order.
+        ("20 °C + 30 °C - 10 °C", "40 °C"),
+        ("mean(20 °C, 50 °F)", "15 °C"),
+        ("mean(20 °C, 50 °F) to °F", "59 °F"),
+        ("max(20 °C, 70 °F) to °F", "70 °F"),
+        ("5 J/(kg Δ°C) * 2 kg * 3 K", "30 J"),
+        ("2^3 °C", "8 °C"),
+        ("-2^2 °C", "-4 °C"),
+    ]);
+    for text in [
+        "20 °C + 30 °C", "300 K - 20 °C", "20 °C + 5", "2 * 20 °C", "20 °C / 2", "1/2 °C", "-(20 °C)",
+        "abs(-5 °C)", "round(20.4 °C)", "sqrt(20 °C)", "20 °C mod 3 °C", "min(20 °C, 300 K)", "5 J/(kg °C)",
+        "5 Δ°C to °C", "20 °C to Δ°C", "20 °C to J", "mean(20 °C, 5 K)",
+    ] {
+        unit_error(text);
+    }
+    assert_eq!(
+        unit_error("20 °C + 30 °C"),
+        "can't add one temperature reading (°C) to another; add Δ°C, convert to K, or use mean"
+    );
+}
+
+#[test]
+fn averages() {
+    check(&[("mean(1, 2, 4)", "7/3"), ("mean(2 km, 500 m)", "(5/4) km"), ("mean(5)", "5"), ("mean(30°, 90°)", "60°")]);
+    unit_error("mean(1 m, 1 s)");
+}
+
+#[test]
+fn gains() {
+    check(&[
+        ("3 dB + 3 dB", "6 dB"),
+        ("3 dB/km * 10 km", "30 dB"),
+        ("3 dB / (1 dB)", "3"),
+        ("20 dB to power_ratio", "100 power_ratio"),
+        ("20 dB to amplitude_ratio", "10 amplitude_ratio"),
+        ("100 power_ratio to dB", "20 dB"),
+        ("10 amplitude_ratio to dB", "20 dB"),
+        ("10 amplitude_ratio to power_ratio", "100 power_ratio"),
+        ("100 power_ratio to amplitude_ratio", "10 amplitude_ratio"),
+        ("20 dB to Np", "ln(10) Np"),
+        ("ln(10) Np to dB", "20 dB"),
+        ("0.5 Np to power_ratio", "e power_ratio"),
+    ]);
+    for text in [
+        "3 dB * 3 dB", "(3 dB)^2", "5 dB^2", "sqrt(3 dB)", "exp(3 dB)", "ln(20 dB)", "3 dB + 1", "100 to dB",
+        "20 dB to %", "0 power_ratio to dB", "2 power_ratio + 3 amplitude_ratio",
+    ] {
+        unit_error(text);
+    }
+}
+
+#[test]
+fn levels() {
+    check(&[
+        ("30 dBm to W", "1 W"),
+        ("30 dBm to dBW", "0 dBW"),
+        ("1 kW to dBm", "60 dBm"),
+        ("33 dBm to W to dBm", "33 dBm"),
+        ("30 dBm + 3 dB", "33 dBm"),
+        ("3 dB + 30 dBm", "33 dBm"),
+        ("33 dBm - 0 dBW", "3 dB"),
+        ("20 dBV to V", "10 V"),
+        ("10 V to dBV", "20 dBV"),
+        ("(20 dBm to mW) + (100 mW) to dBm to mW", "200 mW"),
+        ("(2 W to dBm) - (1 W to dBm) to power_ratio", "2 power_ratio"),
+        ("mean(10 dBm, 20 dBm)", "15 dBm"),
+    ]);
+    for text in [
+        "30 dBm + 30 dBm", "30 dBm + 1 W", "30 dBm to V", "30 dBm to dBV", "30 dBm - 3 dBV", "30 dBm to dB",
+        "3 dB to dBm", "0 W to dBm", "-1 W to dBm", "2 * 30 dBm", "-174 dBm/Hz", "20 °C + 3 dB",
+    ] {
+        unit_error(text);
     }
 }

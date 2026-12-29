@@ -6,7 +6,7 @@ Tab cycles through different ways of writing the same result.
     cargo run --release                          # interactive prompt
     cargo run --release -- --all "sqrt(8) + 1/2" # every form, for scripts
 
-Numbers can have units, as in `60 mph * 30 min to km`.
+Numbers can have units, as in `60 mph * 30 min to km`, `20 °C to °F` or `30 dBm to W`.
 
 Type `help` at the prompt for keys and functions.
 

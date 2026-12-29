@@ -87,6 +87,7 @@ pub const FUNCTIONS: &[Function] = &[
     function!("lcm(a, b, ...)", "least common multiple", "lcm", 2, ANY, |a| combine("lcm needs whole numbers", a, |x, y| x.lcm(y))),
     function!("min(a, b, ...)", "smallest", "min", 1, ANY, |a| extreme(a, -1)),
     function!("max(a, b, ...)", "largest", "max", 1, ANY, |a| extreme(a, 1)),
+    function!("mean(a, b, ...)", "average", "mean", 1, ANY, |a| Ok(mean(a))),
     function!("nCr(n, r)", "ways to choose r of n things", "nCr" | "ncr", 2, 2, choices),
     function!("nPr(n, r)", "ways to arrange r of n things", "nPr" | "npr", 2, 2, arrangements),
 ];
@@ -114,11 +115,15 @@ impl Function {
             return Ok(self.build(&values)?.into());
         }
         let first = arguments[0].clone();
+        if !["min", "max", "mean"].contains(&self.name) {
+            arguments.iter().try_for_each(|x| x.amount(&format!("use {} on", self.name)))?;
+        }
         match self.name {
             "sqrt" => first.power(&Expr::Num(ratio(1, 2)).into()),
             "cbrt" => first.power(&Expr::Num(ratio(1, 3)).into()),
             "root" if arguments.len() == 2 => first.power(&arguments[1].clone().inverse()?),
             "abs" | "min" | "max" => Quantity::alike(arguments, "compare", self.build(&values)?),
+            "mean" => Quantity::alike(arguments, "average", self.build(&values)?),
             "sign" => Ok(self.build(&values)?.into()),
             "mod" if arguments.len() == 2 => first.remainder(arguments[1].clone()),
             "round" | "floor" | "ceil" | "trunc" => {
@@ -274,6 +279,10 @@ fn extreme(a: &[Expr], sign: i32) -> Res<Expr> {
         }
     }
     Ok(best.clone())
+}
+
+fn mean(a: &[Expr]) -> Expr {
+    Expr::Mul(vec![Expr::Num(ratio(1, a.len() as i64)), Expr::Add(a.to_vec())])
 }
 
 /// n·(n − 1)·…, with r factors.
