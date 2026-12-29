@@ -1,4 +1,4 @@
-//! A window for the calculator. Everything it knows about numbers comes from the engine.
+//! A window, or a web page, for the calculator. Everything it knows about numbers comes from the engine.
 
 // Otherwise a console window opens as well.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -9,12 +9,17 @@ mod keypad;
 mod menu;
 mod theme;
 mod typeset;
+#[cfg(target_arch = "wasm32")]
+mod web;
 mod worker;
 
+#[cfg(not(target_arch = "wasm32"))]
 use app::App;
+#[cfg(not(target_arch = "wasm32"))]
 use eframe::egui::{IconData, ViewportBuilder};
 
 /// An equals sign on a blue tile.
+#[cfg(not(target_arch = "wasm32"))]
 fn icon() -> IconData {
     const SIZE: i32 = 64;
     let mut rgba = vec![];
@@ -48,10 +53,16 @@ fn paint_title_bar(cc: &eframe::CreationContext) {
 }
 
 /// Elsewhere the system decides.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_arch = "wasm32")))]
 fn paint_title_bar(_: &eframe::CreationContext) {}
 
+#[cfg(target_arch = "wasm32")]
+fn main() {
+    web::run();
+}
+
 /// Any arguments are expressions to start with.
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     let viewport =
         ViewportBuilder::default().with_inner_size([480.0, 920.0]).with_min_inner_size([app::MIN_WIDTH, 620.0]).with_icon(icon());

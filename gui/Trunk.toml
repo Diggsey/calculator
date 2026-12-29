@@ -1,0 +1,3 @@
+[build]
+# So that it can go in any folder of a site.
+public_url = "./"

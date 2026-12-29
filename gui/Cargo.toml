@@ -9,6 +9,17 @@ engine = { path = "../engine" }
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "persistence", "wayland", "x11"] }
 serde = { version = "1", features = ["derive"] }
 
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.3", features = ["wasm_js"] }
+serde_json = "1"
+# One that is any newer stops egglog 3.0.0 from compiling.
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "Blob", "console", "DedicatedWorkerGlobalScope", "Document", "Element", "ErrorEvent", "HtmlCanvasElement",
+    "CssStyleDeclaration", "HtmlElement", "MediaQueryList", "MessageEvent", "Url", "Window", "Worker",
+] }
+
 [target.'cfg(windows)'.dependencies]
 # Only for the colours of the title bar. This has to be the version that eframe uses.
 winit = { version = "0.30", default-features = false }

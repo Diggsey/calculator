@@ -7,6 +7,14 @@ Tab cycles through different ways of writing the same result.
     cargo run --release -- --all "sqrt(8) + 1/2" # every form, for scripts
     cargo run --release -p calc-gui              # window
 
+The window also works as a web page. This serves it at http://localhost:8080:
+
+    cargo install trunk --locked
+    rustup target add wasm32-unknown-unknown
+    cd gui && trunk serve --release
+
+`trunk build --release` puts the page in `gui/dist`, which any web server can host as it is.
+
 Numbers can have units, as in `60 mph * 30 min to km`, `20 °C to °F` or `30 dBm to W`.
 Spaces show what a unit applies to: `1/2 m` is half a metre and `1 / 2m` is 1/(2 m).
 
@@ -28,7 +36,9 @@ written above it. It keeps its history and stored values when closed.
 - `gui/src/keypad.rs` lists the keys in each mode.
 - `gui/src/items.rs` lets the input be edited an item at a time, such as `floor(`.
 - `gui/src/menu.rs` is what pops up from keys that need a unit or a name.
-- `gui/src/worker.rs` runs calculations off the thread that draws the window.
+- `gui/src/worker.rs` runs calculations away from what draws the window. `gui/src/lane` has the
+  two ways of doing that: threads, and web workers for the page.
+- `gui/src/web.rs` starts the page in `gui/index.html`.
 - `engine/src/functions.rs` lists every function and constant, for the parser and for
   frontends to build help or buttons from.
 - `engine/src/canon.rs` reduces it to a sum of products of irreducible parts. This decides

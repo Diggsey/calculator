@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#242b40">
+  <title>Calculator</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%232563eb'/%3E%3Cpath d='M16 22h32v7H16zM16 36h32v7H16z' fill='%23fff'/%3E%3C/svg%3E">
+  <link data-trunk rel="rust" data-bin="calc-gui" data-cargo-profile-release="web" data-wasm-opt="0">
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #242b40; }
+    #case { position: relative; width: 100%; height: 100%; }
+    canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+    /* When the width changes, the old picture shows until the next is drawn. This keeps it from
+       being stretched: it is too narrow after widening, and too wide after going back. */
+    canvas { object-fit: cover; object-position: left top; }
+    .wide canvas { object-fit: contain; }
+    #loading { position: absolute; inset: 40% 0 auto; margin: 0; color: #cdb478; font: 16px sans-serif; text-align: center; }
+
+    /* Where there is room it is a calculator on a desk, and otherwise it fills the screen. */
+    @media (min-width: 600px) and (min-height: 560px) {
+      body { display: grid; align-items: center; background: radial-gradient(circle at 50% 30%, #e4e0d8, #bdb7ab); }
+      #case {
+        --width: 480px;
+        box-sizing: border-box;
+        /* The program sets --extra to make room for its reference panel. That goes on the right,
+           so that the keys stay where they are unless there is no room for it there. */
+        --usual: min(var(--width) + 28px, 100vw - 32px);
+        --actual: min(var(--width) + 28px + var(--extra, 0px), 100vw - 32px);
+        width: var(--actual);
+        margin-left: min((100vw - var(--usual)) / 2, 100vw - 16px - var(--actual));
+        height: min(948px, 100vh - 32px);
+        padding: 14px;
+        border-radius: 30px;
+        background: linear-gradient(160deg, #3a4463, #242b40 22%, #242b40 72%, #171c2b);
+        box-shadow:
+          inset 0 2px 2px #6b779c, inset 2px 0 2px #46517280, inset 0 -5px 6px #0d1019, inset -2px 0 3px #0d101980,
+          0 2px 3px #0006, 0 14px 22px #0005, 0 34px 60px #0004;
+      }
+      canvas { border-radius: 16px; box-shadow: 0 0 0 1px #131724, 0 0 0 2px #35405e; }
+    }
+    /* A short window has more room for keys side by side. */
+    @media (min-width: 900px) and (min-height: 560px) and (max-height: 760px) {
+      #case { --width: 780px; }
+    }
+    @media (prefers-color-scheme: dark) and (min-width: 600px) and (min-height: 560px) {
+      body { background: radial-gradient(circle at 50% 30%, #4b4a48, #232221); }
+    }
+  </style>
+</head>
+<body>
+  <div id="case">
+    <canvas id="calculator"></canvas>
+    <p id="loading">Loading…</p>
+  </div>
+  <noscript>The calculator needs JavaScript.</noscript>
+</body>
+</html>

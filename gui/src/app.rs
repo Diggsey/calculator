@@ -5,19 +5,19 @@ use crate::keypad::{self, Mode, Press};
 use crate::menu::{self, Choice, Menu, Offer, Outcome};
 use crate::theme;
 use crate::typeset::{self, Style};
-use crate::worker::{Reply, Request, Worker};
+use crate::worker::{Answer, Reply, Request, State, View, Worker};
 use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::text_edit::TextEditState;
 use eframe::egui::{
-    Align, Button, CentralPanel, CollapsingHeader, ComboBox, Context, EventFilter, FontDefinitions, FontFamily, FontId,
+    Align, Button, CentralPanel, CollapsingHeader, ComboBox, Context, Event, EventFilter, FontDefinitions, FontFamily, FontId,
     Frame, Id, Key, Label,
-    Layout, Modifiers, Panel, RichText, ScrollArea, Stroke, TextEdit, TextStyle, ThemePreference, Ui, Vec2,
-    ViewportCommand,
+    Layout, Modifiers, Panel, RawInput, RichText, ScrollArea, Stroke, TextEdit, TextStyle, ThemePreference, Ui, Vec2,
 };
 use engine::functions::{CONSTANTS, FUNCTIONS};
 use engine::units::UNITS;
-use engine::{DEFAULT_DIGITS, Math, Session, View};
+use engine::Math;
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use std::time::Duration;
 
 /// Something in the reference panel: what it is called, what it does, and what it types.
@@ -49,13 +49,13 @@ impl Entry {
     }
 
     /// Takes on what the session is showing.
-    fn show(&mut self, session: &Session) {
-        let Some(view) = session.shown() else { return };
+    fn show(&mut self, state: &State) {
+        let Some(view) = state.shown() else { return };
         self.result = Some(Ok(view.text.clone()));
         // The form shown, or the simplest if that one has been cut short.
-        let exact = Some(view).filter(|v| v.is_exact()).or(session.views().iter().find(|v| v.is_exact()));
+        let exact = Some(view).filter(|v| v.exact).or(state.views.iter().find(|v| v.exact));
         self.exact = exact.map_or(String::new(), |v| v.input.clone());
-        self.decimal = decimal(session.views()).unwrap_or_default();
+        self.decimal = decimal(&state.views).unwrap_or_default();
     }
 }
 
@@ -66,11 +66,11 @@ fn decimal(views: &[View]) -> Option<String> {
 }
 
 /// The decimal, or if that is what is shown, the simplest of the others.
-fn other_form(session: &Session) -> Option<usize> {
-    let views = session.views();
+fn other_form(state: &State) -> Option<usize> {
+    let views = &state.views;
     let decimal = views.iter().position(|v| v.label == "decimal");
     let decimal = decimal.or((is_decimal(&views.first()?.number)).then_some(0))?;
-    let other = if session.form() != decimal { decimal } else { (decimal == 0) as usize };
+    let other = if state.form != decimal { decimal } else { (decimal == 0) as usize };
     (other < views.len()).then_some(other)
 }
 
@@ -166,6 +166,8 @@ impl SidePanel {
                 ctx.request_repaint();
             }
         } else if wanted != self.shown {
+            #[cfg(target_arch = "wasm32")]
+            crate::web::widen(if wanted { self.width } else { 0.0 });
             let fixed = ctx.input(|i| i.viewport().maximized == Some(true) || i.viewport().fullscreen == Some(true));
             if fixed || !(wanted || self.widened) {
                 self.shown = wanted;
@@ -174,7 +176,8 @@ impl SidePanel {
             }
             let change = if wanted { self.width } else { -self.width };
             let target = (window.x + change).max(MIN_WIDTH);
-            ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(target, window.y)));
+            #[cfg(not(target_arch = "wasm32"))]
+            ctx.send_viewport_cmd(eframe::egui::ViewportCommand::InnerSize(Vec2::new(target, window.y)));
             self.changing = Some((wanted, target, PATIENCE));
             ctx.request_repaint();
         }
@@ -182,9 +185,11 @@ impl SidePanel {
 }
 
 pub struct App {
+    /// What was typed that hasn't been dealt with yet.
+    events: VecDeque<Event>,
     worker: Worker,
-    /// A copy of the calculator's, as of the last reply.
-    session: Session,
+    /// How things were as of the last reply.
+    state: State,
     /// Its stored values, as text.
     values: String,
     entries: Vec<Entry>,
@@ -247,10 +252,10 @@ impl App {
         let mut fonts = FontDefinitions::default();
         fonts.families.entry(FontFamily::Proportional).or_default().push("Hack".into());
         ctx.set_fonts(fonts);
-        let wake = ctx.clone();
         let mut app = App {
-            worker: Worker::new(DEFAULT_DIGITS, move || wake.request_repaint()),
-            session: Session::new(DEFAULT_DIGITS),
+            events: VecDeque::new(),
+            worker: Worker::new(ctx),
+            state: State::default(),
             values: saved.values.clone(),
             entries: saved.entries,
             waiting: 0,
@@ -277,6 +282,10 @@ impl App {
             cursor: None,
             heights: Vec2::ZERO,
         };
+        #[cfg(target_arch = "wasm32")]
+        if app.panel.shown {
+            crate::web::widen(app.panel.width);
+        }
         if !saved.values.is_empty() {
             app.send(Request::Restore(saved.values));
         }
@@ -324,36 +333,41 @@ impl App {
         self.recalled = None;
     }
 
+    fn reply(&mut self, Reply { entered, state, saved, error }: Reply) {
+        self.waiting -= 1;
+        self.state = state;
+        self.values = saved;
+        let entry = if entered {
+            self.entries.iter_mut().find(|e| e.result.is_none())
+        } else {
+            // Changes the last answer, which others may be queued behind.
+            self.entries.iter_mut().rfind(|e| e.result.is_some())
+        };
+        if let Some(entry) = entry {
+            match &error {
+                Some(e) if entered => entry.result = Some(Err(e.clone())),
+                _ => entry.show(&self.state),
+            }
+        }
+        self.problem = error.filter(|_| !entered);
+        // Stored values may have changed.
+        self.previewed.clear();
+    }
+
     fn receive(&mut self) {
-        while let Ok(Reply { entered, session, saved, error }) = self.worker.replies.try_recv() {
-            self.waiting -= 1;
-            self.session = session;
-            self.values = saved;
-            let entry = if entered {
-                self.entries.iter_mut().find(|e| e.result.is_none())
-            } else {
-                // Changes the last answer, which others may be queued behind.
-                self.entries.iter_mut().rfind(|e| e.result.is_some())
-            };
-            if let Some(entry) = entry {
-                match &error {
-                    Some(e) if entered => entry.result = Some(Err(e.clone())),
-                    _ => entry.show(&self.session),
+        while let Some(answer) = self.worker.receive() {
+            match answer {
+                Answer::Reply(reply) => self.reply(reply),
+                Answer::Preview(preview) if preview.text == self.input => {
+                    self.preview = preview.result;
+                    self.convertible = Some((preview.text, preview.units));
                 }
-            }
-            self.problem = error.filter(|_| !entered);
-            // Stored values may have changed.
-            self.previewed.clear();
-        }
-        while let Ok(preview) = self.worker.previews.try_recv() {
-            if preview.text == self.input {
-                self.preview = preview.result;
-                self.convertible = Some((preview.text, preview.units));
-            }
-        }
-        while let Ok(values) = self.worker.values.try_recv() {
-            if let Some(menu) = &mut self.menu {
-                menu.values = values;
+                Answer::Values(values) => {
+                    if let Some(menu) = &mut self.menu {
+                        menu.values = values;
+                    }
+                }
+                Answer::Preview(_) | Answer::Recovered => {}
             }
         }
         if self.previewed != self.input {
@@ -361,7 +375,7 @@ impl App {
             if self.input.trim().is_empty() {
                 self.preview = None;
             } else {
-                self.worker.preview(self.session.clone(), self.input.clone());
+                self.worker.preview(self.values.clone(), self.input.clone());
             }
         }
     }
@@ -569,12 +583,12 @@ impl App {
                 if !open {
                     self.menu = Some(Menu::new(ctx, kind));
                     if matches!(kind, menu::Kind::Recall | menu::Kind::Store) {
-                        self.worker.list(self.session.clone());
+                        self.worker.list(self.values.clone());
                     }
                 }
             }
             Press::Decimal => {
-                if let Some(form) = other_form(&self.session) {
+                if let Some(form) = other_form(&self.state) {
                     self.send(Request::Form(form));
                 }
             }
@@ -591,7 +605,7 @@ impl App {
         if !text.is_empty() {
             return Some(text.into());
         }
-        (!self.session.views().is_empty()).then(|| "ans".into())
+        (!self.state.views.is_empty()).then(|| "ans".into())
     }
 
     fn offer(&self, menu: &Menu) -> Offer {
@@ -607,7 +621,7 @@ impl App {
                 Err(otherwise) => offer("", vec![], otherwise),
             },
             menu::Kind::Recall | menu::Kind::Store => {
-                let names = self.session.names();
+                let names = &self.state.names;
                 let value = |name: &str| menu.values.iter().find(|v| v.0 == name).map_or(String::new(), |v| v.1.clone());
                 let choice = |name: &str, about| Choice { text: name.into(), about };
                 let mut choices: Vec<_> = names.iter().map(|name| choice(name, value(name))).collect();
@@ -618,7 +632,7 @@ impl App {
                     return offer("", vec![], "Fill in each □ first");
                 }
                 let Some(text) = self.to_store() else { return offer("", vec![], "There is nothing to store yet") };
-                let free = ["x", "y", "z"].into_iter().filter(|n| !names.contains(n) && engine::reserved(n).is_none());
+                let free = ["x", "y", "z"].into_iter().filter(|n| !names.iter().any(|name| name == n) && engine::reserved(n).is_none());
                 choices.extend(free.map(|name| choice(name, "new".into())));
                 Offer { new_name: true, ..offer(&format!("Store {text} as"), choices, "") }
             }
@@ -628,7 +642,7 @@ impl App {
     /// The units that the input, or if there is none the last answer, can be converted to.
     fn targets(&self) -> Result<Vec<String>, &'static str> {
         let units = if self.input.trim().is_empty() {
-            self.session.units()
+            self.state.units.clone()
         } else {
             match &self.convertible {
                 Some((text, units)) if *text == self.input => units.clone(),
@@ -839,8 +853,13 @@ impl App {
 
     fn history(&mut self, ui: &mut Ui) {
         if self.entries.is_empty() {
+            #[cfg(target_arch = "wasm32")]
+            let touch = crate::web::is_touched();
+            #[cfg(not(target_arch = "wasm32"))]
+            let touch = false;
             let examples = match self.mode {
                 Mode::Simple => "Type a calculation, such as\n12.50 * 4 + 3",
+                Mode::Advanced if touch => "Type a calculation, such as\nsqrt(8) + 1/2\n60 mph * 30 min to km\n20 °C to °F\n\nHold a key down\nto do what is written above it",
                 Mode::Advanced => "Type a calculation, such as\nsqrt(8) + 1/2\n60 mph * 30 min to km\n20 °C to °F\n\nRight-click a key, or hold Shift,\nto do what is written above it",
             };
             ui.centered_and_justified(|ui| ui.weak(examples));
@@ -892,13 +911,13 @@ impl App {
     fn choices(&mut self, ui: &mut Ui, height: f32) {
         let (mut request, mut action) = (None, None);
         ui.horizontal(|ui| {
-            let units = self.session.units();
+            let units = &self.state.units;
             if units.len() > 1 {
                 let name = |unit: &str| if unit.is_empty() { "no unit".to_string() } else { unit.to_string() };
-                let combo = ComboBox::from_id_salt("unit").selected_text(name(&units[self.session.unit()]));
+                let combo = ComboBox::from_id_salt("unit").selected_text(name(&units[self.state.unit]));
                 combo.show_ui(ui, |ui| {
                     for (i, unit) in units.iter().enumerate() {
-                        if ui.selectable_label(i == self.session.unit(), name(unit)).clicked() {
+                        if ui.selectable_label(i == self.state.unit, name(unit)).clicked() {
                             request = Some(Request::Unit(i));
                         }
                     }
@@ -909,14 +928,14 @@ impl App {
             }
         });
         ScrollArea::vertical().id_salt("forms").max_height(height).auto_shrink([false, true]).show(ui, |ui| {
-            for (i, view) in self.session.views().iter().enumerate() {
+            for (i, view) in self.state.views.iter().enumerate() {
                 ui.horizontal(|ui| {
                     let left = Layout::left_to_right(Align::Center);
                     ui.allocate_ui_with_layout(Vec2::new(105.0, 18.0), left, |ui| {
                         ui.set_min_width(105.0);
-                        ui.label(RichText::new(view.label).small().weak());
+                        ui.label(RichText::new(&view.label).small().weak());
                     });
-                    let hint = match view.is_exact() {
+                    let hint = match view.exact {
                         true => "Copy, to paste into a calculation",
                         false => "Copy the digits shown, to paste into a calculation",
                     };
@@ -925,7 +944,7 @@ impl App {
                         action = Some(Action::Copy(view.input.clone()));
                     }
                     let color = ui.visuals().text_color();
-                    let style = Style { size: 14.0, color, selected: i == self.session.form(), one_line: true };
+                    let style = Style { size: 14.0, color, selected: i == self.state.form, one_line: true };
                     if typeset::show(ui, &Math::read(&view.text), &view.text, style).clicked() {
                         request = Some(Request::Form(i));
                     }
@@ -947,7 +966,7 @@ impl App {
         }
         // Some of the history has to fit as well. In a small window there are still the keys.
         let room = ui.ctx().content_rect().height() - keys - 300.0;
-        if self.mode == Mode::Advanced && !self.session.views().is_empty() && room > 40.0 {
+        if self.mode == Mode::Advanced && !self.state.views.is_empty() && room > 40.0 {
             ui.separator();
             self.choices(ui, room.min(190.0));
             ui.separator();
@@ -1036,6 +1055,7 @@ impl App {
 }
 
 /// Moves the window left if its right side has gone off the screen.
+#[cfg(not(target_arch = "wasm32"))]
 fn keep_on_screen(frame: &eframe::Frame) {
     let Some(window) = frame.winit_window() else { return };
     let (Some(monitor), Ok(mut at)) = (window.current_monitor(), window.outer_position()) else { return };
@@ -1047,12 +1067,66 @@ fn keep_on_screen(frame: &eframe::Frame) {
     }
 }
 
+/// Takes the events that can be dealt with together. Keys such as Enter are acted on before
+/// anything typed is, so those that came after some typing have to wait for the next frame,
+/// and so does typing that came after them.
+fn take_events(events: &mut VecDeque<Event>) -> Vec<Event> {
+    use Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Backspace, Delete, Enter, Escape, Tab};
+    let command = |e: &Event| {
+        let keys = [Enter, Escape, Tab, Backspace, Delete, ArrowUp, ArrowDown, ArrowLeft, ArrowRight];
+        matches!(e, Event::Key { key, pressed: true, .. } if keys.contains(key))
+    };
+    let typing = |e: &Event| matches!(e, Event::Text(_) | Event::Paste(_));
+    let mut last = None;
+    let ready = events.iter().take_while(|e| {
+        let kind = if command(e) { Some(true) } else { typing(e).then_some(false) };
+        let same = last.is_none() || kind.is_none() || (last == Some(false) && kind == last);
+        last = kind.or(last);
+        same
+    });
+    let count = ready.count();
+    events.drain(..count).collect()
+}
+
+/// A click that is nowhere near anything.
+#[cfg(any(target_arch = "wasm32", test))]
+fn click_away() -> Vec<Event> {
+    let pos = eframe::egui::pos2(-1000.0, -1000.0);
+    let button = |pressed| Event::PointerButton {
+        pos,
+        button: eframe::egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    vec![Event::PointerMoved(pos), button(true), button(false), Event::PointerGone]
+}
+
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+    fn raw_input_hook(&mut self, ctx: &Context, input: &mut RawInput) {
+        #[cfg(target_arch = "wasm32")]
+        if crate::web::clicked_away() {
+            input.events.extend(click_away());
+        }
+        self.events.extend(input.events.drain(..));
+        input.events = take_events(&mut self.events);
+        if !self.events.is_empty() {
+            ctx.request_repaint();
+        }
+    }
+
+    fn ui(&mut self, ui: &mut Ui, #[cfg_attr(target_arch = "wasm32", allow(unused))] frame: &mut eframe::Frame) {
+        #[cfg(not(target_arch = "wasm32"))]
         let shown = self.panel.shown;
         self.draw(ui);
+        #[cfg(not(target_arch = "wasm32"))]
         if self.panel.shown && !shown {
             keep_on_screen(frame);
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            // The keypad is enough for the input, but nothing else can be typed with it.
+            let elsewhere = ui.memory(|m| m.focused().is_some_and(|id| id != input_id()));
+            crate::web::allow_keyboard(!self.keypad || elsewhere);
         }
     }
 
@@ -1065,7 +1139,7 @@ impl eframe::App for App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eframe::egui::{Event, PointerButton, RawInput, Rect, pos2};
+    use eframe::egui::{self, PointerButton, Rect, pos2};
     use std::time::Instant;
 
     /// The app without a window.
@@ -1093,11 +1167,12 @@ mod tests {
             let screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), self.size));
             let mut input = RawInput { screen_rect, events, ..Default::default() };
             input.viewports.entry(input.viewport_id).or_default().maximized = Some(self.maximized);
+            eframe::App::raw_input_hook(&mut self.app, &self.ctx, &mut input);
             let mut output = self.ctx.run_ui(input, |ui| self.app.draw(ui));
             // There is nothing to upload them to.
             output.textures_delta.clear();
             for command in output.viewport_output.values().flat_map(|v| &v.commands) {
-                if let ViewportCommand::InnerSize(size) = command {
+                if let egui::ViewportCommand::InnerSize(size) = command {
                     self.size = *size;
                 }
             }
@@ -1285,7 +1360,7 @@ mod tests {
         let mut s = Screen::new(&["x = 2", "x + 1"]);
         s.app.clear(true);
         s.settle();
-        assert!(s.app.entries.is_empty() && s.app.session.views().is_empty());
+        assert!(s.app.entries.is_empty() && s.app.state.views.is_empty());
         s.enter("x");
         assert_eq!(s.last(), "2");
         s.app.clear(false);
@@ -1526,6 +1601,21 @@ mod tests {
     }
 
     #[test]
+    fn clicking_away_closes_menus() {
+        let mut s = Screen::new(&["5 km"]);
+        s.app.input = "2 + 3".into();
+        for kind in [menu::Kind::Unit, menu::Kind::Convert, menu::Kind::Recall] {
+            s.app.menu = Some(Menu::new(&s.ctx, kind));
+            s.settle();
+            assert!(s.app.menu.is_some());
+            s.frame(click_away());
+            s.settle();
+            assert!(s.app.menu.is_none(), "{kind:?}");
+        }
+        assert_eq!(s.app.input, "2 + 3");
+    }
+
+    #[test]
     fn menus_with_nothing_to_offer() {
         let mut s = Screen::new(&[]);
         let offer = |s: &Screen, kind| s.app.offer(&Menu::new(&s.ctx, kind));
@@ -1597,6 +1687,20 @@ mod tests {
         s.press(Modifiers::SHIFT, Key::Tab);
         click(&mut s, "Del");
         assert!(["1 + ", "1 + gcd(□, □)"].contains(&s.app.input.as_str()), "{}", s.app.input);
+    }
+
+    #[test]
+    fn typing_faster_than_it_draws() {
+        let mut s = Screen::new(&[]);
+        let press = |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        let text = |t: &str| Event::Text(t.into());
+        s.frame(vec![
+            text("x = "), text("78"), press(Key::Backspace), press(Key::Enter), text("x + 1"), press(Key::Enter), text("2"), text("3"),
+        ]);
+        (0..8).for_each(|_| s.frame(vec![]));
+        s.settle();
+        let entries: Vec<_> = s.app.entries.iter().map(|e| e.input.as_str()).collect();
+        assert_eq!((entries, s.last(), s.app.input.as_str()), (vec!["x = 7", "x + 1"], "8", "23"));
     }
 
     #[test]
@@ -1806,7 +1910,7 @@ mod tests {
     #[test]
     fn a_unit_that_does_not_fit_is_explained() {
         let mut s = Screen::new(&["0 W"]);
-        let unit = s.app.session.units().iter().position(|u| u == "dBm").unwrap();
+        let unit = s.app.state.units.iter().position(|u| u == "dBm").unwrap();
         s.app.send(Request::Unit(unit));
         s.settle();
         assert_eq!(s.last(), "0 W");
