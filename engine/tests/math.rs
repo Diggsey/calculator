@@ -6,7 +6,19 @@ use engine::{Math, Vars, evaluate};
 fn write(x: &Math) -> String {
     match x {
         Math::Text(t) => t.replace('−', "-"),
-        Math::Row(xs) => xs.iter().map(write).collect(),
+        // Nothing else has a fraction straight after a number.
+        Math::Row(xs) => {
+            let mixed = |i: usize| {
+                let digits = matches!(&xs[i], Math::Text(t) if t.chars().all(|c| c.is_ascii_digit()));
+                digits && matches!(xs.get(i + 1), Some(Math::Fraction(..)))
+            };
+            let part = |i: usize| match i {
+                i if mixed(i) => format!("({} + {})", write(&xs[i]), write(&xs[i + 1])),
+                i if i > 0 && mixed(i - 1) => String::new(),
+                i => write(&xs[i]),
+            };
+            (0..xs.len()).map(part).collect()
+        }
         Math::Fraction(a, b) => format!("(({})/({}))", write(a), write(b)),
         // Units can only have so many brackets.
         Math::Power(a, b) => match &**a {
@@ -61,6 +73,9 @@ fn layouts() {
         ("20 °C", "20 °C"),
         ("(100·2^(1/4))%", "(100·2^{{1|4}})%"),
         ("96 1752/3125 km/h", "96{1752|3125} km/h"),
+        ("-2 1/3 + 1", "−2{1|3} + 1"),
+        ("33 1/3%", "33{1|3}%"),
+        ("1 2/3 / 4", "{1{2|3}|4}"),
         ("1.23…×10^-7 rad", "1.23…×10^{−7} rad"),
         ("≈ 0.5…", "≈ 0.5…"),
         ("0.1(6)", "0.1(6)"),
@@ -80,7 +95,7 @@ fn layouts() {
 fn layouts_mean_what_the_text_does() {
     let none = Vars::new();
     for text in [
-        "1/2 + 2√2", "-2^2/3*5/7", "2/3/5", "1/2pi", "2^3^2/7", "-(1 - 3)^2/5", "10 km / 2 m/s", "1/2 m", "(1/3) km",
+        "1/2 + 2√2", "2 1/3 - 1 1/2", "3 * 1 2/3 / 4", "33 1/3%", "-1 2/3 m", "-2^2/3*5/7", "2/3/5", "1/2pi", "2^3^2/7", "-(1 - 3)^2/5", "10 km / 2 m/s", "1/2 m", "(1/3) km",
         "5 kg m/s^2 * 3 s", "7 mod 4 / 3", "3!^2/5", "sqrt(2)^3/cbrt(5)", "root(5, 7) sin(1)^2/ln(3)", "|1/3 - 2| pi/2",
         "asin(1/3) to deg", "cos(pi/7) + cos(3pi/7)", "20% * 5", "(1/3) °C", "2 W to dBm", "59 mV/ΔpH * (pH 7 - pH 4)",
         "7 semitone to frequency_ratio", "3 J/(kg K)", "sqrt(5 m)", "1e-9 m", "2^-3 + 5^(1/3)", "e^(-1/2)/(1 + e)",

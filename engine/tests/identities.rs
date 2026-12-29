@@ -9,7 +9,10 @@ const HIDDEN_ZERO: &str = "root((pi^11 - 11pi^9 + 44pi^7 - 77pi^5 + 55pi^3 - 11p
 
 /// Without any unit: these are about numbers, and angles are in radians.
 fn simplest(text: &str) -> String {
-    evaluate(text, &Vars::new()).unwrap_or_else(|e| panic!("{text}: {e}")).views(12).swap_remove(0).number
+    let mut views = evaluate(text, &Vars::new()).unwrap_or_else(|e| panic!("{text}: {e}")).views(12);
+    // Rather than a mixed number.
+    let fraction = views.iter().position(|v| v.label == "fraction");
+    views.swap_remove(fraction.unwrap_or(0)).number
 }
 
 fn views(text: &str) -> Vec<String> {
@@ -112,11 +115,11 @@ fn view_lists() {
     // The typed form is shown only when it is the simplest.
     assert_eq!(views("1/sqrt(2)"), ["√2/2", "0.707106781186…"]);
     assert_eq!(views("1/(1 + sqrt(2) + cbrt(3))")[0], "1/(1 + √2 + 3^(1/3))");
-    assert_eq!(views("22/7"), ["22/7", "3 1/7", "3.(142857)", "2·11/7", "3.14285714285…"]);
-    assert_eq!(views("-7/6"), ["-7/6", "-1 1/6", "-1.1(6)", "-7/(2·3)", "-1.16666666666…"]);
+    assert_eq!(views("22/7"), ["3 1/7", "22/7", "3.(142857)", "2·11/7", "3.14285714285…"]);
+    assert_eq!(views("-7/6"), ["-1 1/6", "-7/6", "-1.1(6)", "-7/(2·3)", "-1.16666666666…"]);
     assert_eq!(views("1/8"), ["1/8", "1/2^3", "0.125"]);
     assert_eq!(views("7"), ["7"]);
-    assert_eq!(views("10/4"), ["5/2", "2 1/2", "2.5"]);
+    assert_eq!(views("10/4"), ["2 1/2", "5/2", "2.5"]);
 }
 
 #[test]

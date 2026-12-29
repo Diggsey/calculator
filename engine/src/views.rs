@@ -41,7 +41,7 @@ impl View {
             return self;
         }
         let name = unit.to_string();
-        let exact = !["decimal", "mixed number", "repeating decimal"].contains(&self.label);
+        let exact = !["decimal", "repeating decimal"].contains(&self.label);
         self.text = join(&self.number, unit, &name, exact);
         if !self.input.is_empty() {
             // asin(x) /s would be an angle divided by a time, so in radians per second.
@@ -60,9 +60,11 @@ fn join(number: &str, unit: &Unit, written: &str, exact: bool) -> String {
     // A unit binds to the number before it, so 1/2 m would be 1/(2 m).
     // And % binds more tightly than powers and roots.
     let loose = written.starts_with('%') && number.contains(['^', '√']);
-    let split = exact && splits(number);
+    // A mixed number is all one number, though.
+    let whole = is_mixed(number);
+    let split = exact && !whole && splits(number);
     // In 2π °C it is only the π that has the unit, and a reading can't be doubled.
-    let simple = number.chars().all(|c| c.is_ascii_digit() || "-.…≈ ".contains(c));
+    let simple = whole || number.chars().all(|c| c.is_ascii_digit() || "-.…≈ ".contains(c));
     let product = unit.reading().is_some() && !simple && (exact || number.contains('×'));
     let number = if split || loose || product { format!("({number})") } else { number.into() };
     let attached = written.starts_with(['°', '%']) && !written.starts_with("°C") && !written.starts_with("°F");
@@ -258,14 +260,23 @@ pub fn exact(original: &Expr, value: &Canon) -> Result<Forms, Error> {
 }
 
 /// Forms that only make sense for a rational number.
+/// A whole number and a fraction, for a fraction that is more than one.
+pub fn mixed(q: &Q) -> Option<String> {
+    let (whole, rest) = q.numer().abs().div_rem(q.denom());
+    let sign = if q.is_negative() { "-" } else { "" };
+    let split = !rest.is_zero() && !whole.is_zero();
+    split.then(|| format!("{sign}{whole} {rest}/{}", q.denom()))
+}
+
+/// Whether this is a number written by `mixed`, which has nothing else with a space in it.
+fn is_mixed(number: &str) -> bool {
+    number.contains(' ') && number.chars().all(|c| c.is_ascii_digit() || " -/".contains(c)) && !number.contains(" -")
+}
+
 pub fn rational(q: &Q) -> Vec<View> {
     let mut out = vec![];
     let sign = if q.is_negative() { "-" } else { "" };
     let (n, d) = (q.numer().abs(), q.denom().clone());
-    if !d.is_one() && n > d {
-        let (whole, rest) = n.div_rem(&d);
-        out.push(View::new("mixed number", format!("{sign}{whole} {rest}/{d}")));
-    }
     if let Some(text) = repeating(&n, &d) {
         out.push(View::new("repeating decimal", format!("{sign}{text}")));
     }

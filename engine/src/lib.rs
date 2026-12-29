@@ -130,9 +130,14 @@ impl Answer {
         let mut out: Vec<View> = forms.exact.iter().map(|(label, x)| View::new(label, x.to_string())).collect();
         if let Some(q) = forms.value.as_num() {
             let simplest = out[0].number.clone();
-            // The others can't all be typed in, but this can.
+            // Not every way of writing it can be typed in, but the fraction can.
             let fraction = |v: View| View { input: q.to_string(), ..v };
             out.extend(views::rational(&q).into_iter().filter(|v| v.number != simplest).map(fraction));
+            // 96 1/2 says more than 193/2.
+            if let Some(mixed) = views::mixed(&q) {
+                out[0].label = "fraction";
+                out.insert(0, View::new("simplest", mixed));
+            }
         }
         let decimal = views::decimal(&forms.value, digits);
         if !out.iter().any(|v| v.number == decimal) {

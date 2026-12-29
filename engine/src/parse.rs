@@ -405,7 +405,7 @@ impl Parser<'_> {
         };
         self.at += 1;
         match token {
-            Token::Num(q) => Ok(Expr::Num(q).into()),
+            Token::Num(q) => Ok(Expr::Num(self.mixed(q)?).into()),
             Token::Op('(') => {
                 let x = self.inside(false)?;
                 self.expect(')')?;
@@ -426,6 +426,25 @@ impl Parser<'_> {
             Token::Raised(_) => error("a raised power needs something before it"),
             Token::Name(name) => self.name(&name),
         }
+    }
+
+    /// The whole of a mixed number, such as 1 2/3, if that is what a number starts.
+    fn mixed(&mut self, whole: Q) -> Result<Q, Error> {
+        let [Token::Num(top), Token::Op('/'), Token::Num(bottom), ..] = &self.tokens[self.at..] else {
+            return Ok(whole);
+        };
+        if ![&whole, top, bottom].iter().all(|q| q.is_integer()) || top >= bottom || self.in_exponent {
+            return Ok(whole);
+        }
+        let value = whole + top / bottom;
+        // It isn't clear how much of the number these would apply to.
+        let before = self.at.checked_sub(2).map(|i| &self.tokens[i]);
+        let after = self.tokens.get(self.at + 3);
+        if matches!(before, Some(Token::Op('/' | '√'))) || matches!(after, Some(Token::Op('^' | '!') | Token::Raised(_))) {
+            return error("put brackets around a mixed number here, as in (1 2/3)^2");
+        }
+        self.at += 3;
+        Ok(value)
     }
 
     fn name(&mut self, name: &str) -> Result<Quantity, Error> {

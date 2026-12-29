@@ -1,7 +1,10 @@
 use engine::{Error, Vars, evaluate};
 
+/// The simplest form, but as a fraction rather than a mixed number.
 fn shown(text: &str) -> String {
-    evaluate(text, &Vars::new()).unwrap_or_else(|e| panic!("{text}: {e}")).simplest()
+    let mut views = evaluate(text, &Vars::new()).unwrap_or_else(|e| panic!("{text}: {e}")).views(12);
+    let fraction = views.iter().position(|v| v.label == "fraction");
+    views.swap_remove(fraction.unwrap_or(0)).text
 }
 
 fn check(cases: &[(&str, &str)]) {
@@ -146,7 +149,7 @@ fn every_form_reads_back() {
         let answer = evaluate(text, &none).unwrap();
         for unit in 0..answer.units().len() {
             for view in answer.views_in(unit, 12).unwrap() {
-                if ["decimal", "mixed number", "repeating decimal"].contains(&view.label) {
+                if ["decimal", "repeating decimal"].contains(&view.label) {
                     continue;
                 }
                 let gap = format!("({}) - ({text})", view.text);
@@ -501,5 +504,38 @@ fn everything_shown_can_be_read_back() {
                 assert_eq!(decimal(&again), decimal(&answer), "{start}: {text}");
             }
         }
+    }
+}
+
+#[test]
+fn mixed_numbers() {
+    let first = |text: &str| evaluate(text, &Vars::new()).unwrap_or_else(|e| panic!("{text}: {e}")).simplest();
+    for (text, want) in [
+        ("7/3", "2 1/3"),
+        ("-7/3", "-2 1/3"),
+        ("2/3", "2/3"),
+        ("6/3", "2"),
+        ("60 mph to km/h", "96 1752/3125 km/h"),
+        ("4/3 to %", "133 1/3%"),
+        ("0 °C to K", "273 3/20 K"),
+        // Only when it is the whole of the answer.
+        ("7/3 + sqrt(2)", "7/3 + √2"),
+        ("7pi/3", "7π/3"),
+        // They can be typed too, and a unit after one belongs to all of it.
+        ("1 2/3", "1 2/3"),
+        ("1 2/3 m", "1 2/3 m"),
+        ("-1 2/3 °C", "-1 2/3 °C"),
+        ("3 * 1 2/3", "5"),
+        ("2 1/2 - 1 1/2", "1"),
+        ("33 1/3% * 3", "1"),
+        ("5 1/2 mod 2", "1 1/2"),
+        ("1 1/2 / 3", "1/2"),
+        ("(1 1/2)^2", "2 1/4"),
+        ("7 /(3 s)", "2 1/3 /s"),
+    ] {
+        assert_eq!(first(text), want, "{text}");
+    }
+    for text in ["1 2/3^2", "1 2/3!", "1 2/3²", "2/1 2/3", "√1 2/3", "1 3/2", "1 2", "1.5 2/3", "2^1 2/3", "1 2 3/4"] {
+        assert!(evaluate(text, &Vars::new()).is_err(), "{text}");
     }
 }

@@ -787,16 +787,20 @@ mod tests {
     fn what_is_copied_can_be_typed_back() {
         let mut s = Screen::new(&["60 mph to km/h"]);
         let entry = |s: &Screen| s.app.entries[0].clone();
-        assert_eq!(entry(&s).copy().as_deref(), Some("(301752/3125) km/h"));
+        assert_eq!(entry(&s).copy().as_deref(), Some("96 1752/3125 km/h"));
         assert_eq!(entry(&s).decimal, "96.56064 km/h");
-        // A mixed number is copied as something that can be read.
         s.press(Modifiers::NONE, Key::Tab);
-        assert_eq!((s.last(), entry(&s).copy().as_deref()), ("96 1752/3125 km/h", Some("(301752/3125) km/h")));
+        assert_eq!((s.last(), entry(&s).copy().as_deref()), ("(301752/3125) km/h", Some("(301752/3125) km/h")));
 
         let mut s = Screen::new(&["1/3 + sqrt(2)"]);
         s.press(Modifiers::SHIFT, Key::Tab);
         assert_eq!(s.last(), "1.74754689570…");
         assert_eq!((entry(&s).copy().as_deref(), entry(&s).decimal.as_str()), (Some("1/3 + √2"), "1.74754689570"));
+
+        // A repeating decimal is copied as something that can be read.
+        let mut s = Screen::new(&["1/3"]);
+        s.press(Modifiers::NONE, Key::Tab);
+        assert_eq!((s.last(), entry(&s).copy().as_deref()), ("0.(3)", Some("1/3")));
 
         let s = Screen::new(&["2^10"]);
         assert_eq!((entry(&s).copy().as_deref(), entry(&s).decimal.as_str()), (Some("1024"), "1024"));

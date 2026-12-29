@@ -150,7 +150,7 @@ fn run(seed: u64) {
             assert!(close(decimal), "{text} = {approx}, but got {decimal}");
             compared += 1;
         }
-        for v in views.iter().filter(|v| !["mixed number", "repeating decimal", "decimal"].contains(&v.label)) {
+        for v in views.iter().filter(|v| !["repeating decimal", "decimal"].contains(&v.label)) {
             let again = evaluate(&v.number, &Vars::new())
                 .unwrap_or_else(|e| panic!("{text}: can't read back {}: {e}", v.number));
             let shown = again.views(12).pop().unwrap().number;

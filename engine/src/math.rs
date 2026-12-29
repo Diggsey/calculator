@@ -243,16 +243,6 @@ impl Reader {
                 parts = vec![Math::Fraction(Box::new(top), Box::new(bottom))];
             } else if self.eat_name("mod") {
                 parts.extend([text(" mod "), self.unary()?]);
-            } else if let Some(Token::Number(top)) = self.next().cloned() {
-                // Only a mixed number, such as 1 2/3.
-                self.at += 1;
-                if !self.eat('/') {
-                    return None;
-                }
-                let Some(Token::Number(bottom)) = self.next().cloned() else { return None };
-                self.at += 1;
-                parts.push(Math::Fraction(Box::new(text(&top)), Box::new(text(&bottom))));
-                parts.extend(self.suffix());
             } else if matches!(self.next(), Some(Token::Name(name)) if name != "to")
                 || matches!(self.next(), Some(Token::Op('(' | '√')))
                 || (!self.in_bars && self.next() == Some(&Token::Op('|')))
@@ -338,7 +328,7 @@ impl Reader {
         let token = self.next()?.clone();
         self.at += 1;
         match token {
-            Token::Number(n) => Some(Math::Text(n)),
+            Token::Number(n) => Some(self.mixed(n)),
             Token::Op('(') => {
                 let x = self.inside(false)?;
                 self.eat(')').then(|| Math::Brackets(Box::new(x)))
@@ -356,6 +346,19 @@ impl Reader {
             Token::Name(name) => self.name(&name),
             _ => None,
         }
+    }
+
+    /// The fraction goes straight after the whole part of a mixed number, such as 1 2/3.
+    fn mixed(&mut self, whole: String) -> Math {
+        let digits = |t: &str| t.chars().all(|c| c.is_ascii_digit());
+        if let [Token::Number(top), Token::Op('/'), Token::Number(bottom), ..] = &self.tokens[self.at..]
+            && [&whole, top, bottom].iter().all(|t| digits(t))
+        {
+            let fraction = Math::Fraction(Box::new(text(top)), Box::new(text(bottom)));
+            self.at += 3;
+            return Math::Row(vec![Math::Text(whole), fraction]);
+        }
+        Math::Text(whole)
     }
 
     fn name(&mut self, name: &str) -> Option<Math> {
