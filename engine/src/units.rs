@@ -23,7 +23,7 @@ const GAIN: usize = 9;
 pub(crate) struct Dimension(Box<[Q; BASES]>);
 
 impl Dimension {
-    pub fn none() -> Dimension {
+    pub(crate) fn none() -> Dimension {
         Dimension(Box::new(std::array::from_fn(|_| Q::zero())))
     }
 
@@ -31,15 +31,15 @@ impl Dimension {
         Dimension(Box::new(powers.map(int)))
     }
 
-    pub fn is_none(&self) -> bool {
+    pub(crate) fn is_none(&self) -> bool {
         self.0.iter().all(Q::is_zero)
     }
 
-    pub fn times(&self, o: &Dimension) -> Dimension {
+    pub(crate) fn times(&self, o: &Dimension) -> Dimension {
         Dimension(Box::new(std::array::from_fn(|i| &self.0[i] + &o.0[i])))
     }
 
-    pub fn power(&self, k: &Q) -> Dimension {
+    pub(crate) fn power(&self, k: &Q) -> Dimension {
         Dimension(Box::new(std::array::from_fn(|i| &self.0[i] * k)))
     }
 
@@ -72,7 +72,7 @@ impl Dimension {
     }
 
     /// What this measures, if there is a common word for it.
-    pub fn name(&self) -> Option<&'static str> {
+    pub(crate) fn name(&self) -> Option<&'static str> {
         NAMES.iter().find(|(powers, _)| *self == Dimension::new(*powers)).map(|(_, name)| *name)
     }
 
@@ -128,13 +128,17 @@ const NAMES: &[([i64; BASES], &str)] = &[
     (ACIDITY_CHANGE, "a difference in acidity"),
 ];
 
+/// Something that goes before a unit to make another, such as the k in km.
 pub struct Prefix {
+    /// How it is written.
     pub symbol: &'static str,
+    /// Other ways to write it.
     pub aliases: &'static [&'static str],
+    /// Its name in full.
     pub name: &'static str,
-    pub power_of_ten: i32,
+    pub(crate) power_of_ten: i32,
     /// And of two, for the prefixes that are only used with bits and bytes.
-    pub power_of_two: i32,
+    pub(crate) power_of_two: i32,
 }
 
 const fn prefix(symbol: &'static str, name: &'static str, power_of_ten: i32) -> Prefix {
@@ -145,6 +149,7 @@ const fn binary(symbol: &'static str, name: &'static str, power_of_two: i32) -> 
     Prefix { symbol, aliases: &[], name, power_of_ten: 0, power_of_two }
 }
 
+/// Every prefix.
 pub const PREFIXES: &[Prefix] = &[
     prefix("Q", "quetta", 30),
     prefix("R", "ronna", 27),
@@ -180,16 +185,20 @@ pub const PREFIXES: &[Prefix] = &[
 ];
 
 /// A unit with a name of its own.
+/// A unit with a name of its own.
 pub struct NamedUnit {
+    /// How it is written.
     pub symbol: &'static str,
+    /// Other ways to write it.
     pub aliases: &'static [&'static str],
+    /// Its name in full.
     pub name: &'static str,
     /// What it measures, where the dimension alone doesn't say: hertz and becquerels are
     /// both one per second. Quantities stated to be of different kinds can't be added.
-    pub kind: Option<&'static str>,
+    pub(crate) kind: Option<&'static str>,
     /// The sizes worth offering as alternatives, by prefix. With none, it still works.
-    pub sizes: &'static [&'static str],
-    pub prefixes: Prefixes,
+    pub(crate) sizes: &'static [&'static str],
+    pub(crate) prefixes: Prefixes,
     powers: [i64; BASES],
     size: Size,
     /// Set for a scale that readings are taken on, such as °C.
@@ -198,7 +207,7 @@ pub struct NamedUnit {
 
 /// Which prefixes a unit can have.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Prefixes {
+pub(crate) enum Prefixes {
     /// There are no kilominutes.
     None,
     /// Only those for more than one, such as megatonnes. A ct is a carat, and a pt a pint.
@@ -222,7 +231,7 @@ pub(crate) struct Scale {
 }
 
 impl Scale {
-    pub fn unit(&self) -> Unit {
+    pub(crate) fn unit(&self) -> Unit {
         Unit::compound(self.measures)
     }
 }
@@ -236,11 +245,11 @@ pub(crate) struct Logarithm {
 }
 
 impl Logarithm {
-    pub fn undo(&self, x: Expr) -> Expr {
+    pub(crate) fn undo(&self, x: Expr) -> Expr {
         self.base.map_or(Expr::E, Expr::int).pow(Expr::Mul(vec![Expr::int(self.times), x]))
     }
 
-    pub fn of(&self, x: Expr) -> Expr {
+    pub(crate) fn of(&self, x: Expr) -> Expr {
         let mut out = vec![Expr::Num(ratio(1, self.times)), Expr::call(Func::Ln, x)];
         out.extend(self.base.map(|b| Expr::call(Func::Ln, Expr::int(b)).powq(int(-1))));
         Expr::Mul(out)
@@ -399,6 +408,7 @@ const DECADE: Size = Size { power_of_ln_ten: 1, power_of_ln_two: -1, ..times_ten
 
 const INFORMATION: [i64; BASES] = one(ANGLE + 1);
 
+/// Every unit with a name of its own.
 #[rustfmt::skip]
 pub const UNITS: &[NamedUnit] = &[
     unit("m", "metre", LENGTH, &["", "k", "c", "m", "µ", "n"]),
@@ -589,7 +599,7 @@ pub fn divided_by(symbol: &str) -> Option<String> {
 }
 
 /// Whether all of this is a unit, such as `km` or `kg/(m s^2)`.
-pub fn is_unit(text: &str) -> bool {
+pub(crate) fn is_unit(text: &str) -> bool {
     crate::eval::unit(text).is_ok_and(|unit| !unit.is_none())
 }
 
@@ -654,11 +664,11 @@ const MAX_POWER: i64 = 1_000;
 pub struct Unit(Vec<(Symbol, Q)>);
 
 impl Unit {
-    pub fn none() -> Unit {
+    pub(crate) fn none() -> Unit {
         Unit(vec![])
     }
 
-    pub fn named(symbol: &str) -> Option<Unit> {
+    pub(crate) fn named(symbol: &str) -> Option<Unit> {
         Some(Unit(vec![(Symbol::find(symbol)?, Q::one())]))
     }
 
@@ -667,7 +677,7 @@ impl Unit {
         Unit(parts.iter().map(|(s, e)| (symbol(s), int(*e))).collect())
     }
 
-    pub fn is_none(&self) -> bool {
+    pub(crate) fn is_none(&self) -> bool {
         self.0.is_empty()
     }
 
@@ -675,7 +685,7 @@ impl Unit {
         self.0.iter().fold(Dimension::none(), |d, (s, e)| d.times(&s.unit.dimension().power(e)))
     }
 
-    pub fn kind(&self) -> Option<&'static str> {
+    pub(crate) fn kind(&self) -> Option<&'static str> {
         match &self.0[..] {
             [(s, e)] if e.is_one() => s.unit.kind,
             _ => None,

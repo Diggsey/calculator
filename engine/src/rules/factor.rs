@@ -199,7 +199,7 @@ fn parts(x: Canon, depth: u32) -> Vec<Canon> {
 
 /// Solves for `Atom::Unknown`, returning the solutions that come from factors in which
 /// it appears once.
-pub fn linear_roots(x: &Canon) -> Result<Vec<Canon>, Error> {
+pub(crate) fn linear_roots(x: &Canon) -> Result<Vec<Canon>, Error> {
     let mut out = vec![];
     for part in parts(x.split_common().1, 0) {
         let (mut slope, mut rest) = (Canon::default(), Canon::default());
@@ -222,14 +222,14 @@ pub fn linear_roots(x: &Canon) -> Result<Vec<Canon>, Error> {
 }
 
 /// A single term times powers of sums.
-pub struct Factors {
+pub(crate) struct Factors {
     pub outer: Canon,
     /// Each sum is positive.
     pub sums: Vec<(Canon, i64)>,
 }
 
 /// `None` if `x` isn't a sum, or has no factors to pull out.
-pub fn factorize(x: &Canon) -> Result<Option<Factors>, Error> {
+pub(crate) fn factorize(x: &Canon) -> Result<Option<Factors>, Error> {
     if x.0.len() < 2 || x.0.len() > 40 || x.is_radical() {
         return Ok(None);
     }
@@ -242,7 +242,7 @@ pub fn factorize(x: &Canon) -> Result<Option<Factors>, Error> {
 }
 
 /// As `factorize`, for a polynomial in `Atom::Unknown`, which stands for `value`.
-pub fn factorize_in(x: &Canon, value: &Canon) -> Result<Option<Factors>, Error> {
+pub(crate) fn factorize_in(x: &Canon, value: &Canon) -> Result<Option<Factors>, Error> {
     if x.0.len() < 2 || x.0.len() > 40 {
         return Ok(None);
     }

@@ -3,7 +3,6 @@
 use super::history::Entry;
 use crate::keypad::Mode;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
 
 /// The most calculations kept, as all of them are drawn each time.
 pub const MAX_ENTRIES: usize = 500;
@@ -24,11 +23,6 @@ pub struct Saved {
     pub reference_width: f32,
 }
 
-/// Each stored value as it is written, by its name.
-fn lines(values: &str) -> BTreeMap<&str, &str> {
-    engine::saved_names(values).zip(values.lines()).collect()
-}
-
 impl Saved {
     /// Adds what another window has saved, given what this one had when it last saved. If both
     /// have changed something, it stays as it is here. A value that is missing there is kept,
@@ -42,13 +36,7 @@ impl Saved {
             self.entries.sort_by(|a, b| a.at.total_cmp(&b.at));
             self.entries.drain(..self.entries.len().saturating_sub(MAX_ENTRIES));
         }
-        let (old, ours, theirs) = (lines(&before.values), lines(&self.values), lines(&stored.values));
-        let names: BTreeSet<&str> = ours.keys().chain(theirs.keys()).copied().collect();
-        let line = |name| match (ours.get(name), theirs.get(name)) {
-            (mine, Some(line)) if old.get(name) == mine => Some(line),
-            (mine, _) => mine,
-        };
-        self.values = names.into_iter().filter_map(line).map(|line| format!("{line}\n")).collect();
+        self.values = engine::merge_saved(&before.values, &self.values, &stored.values);
         self
     }
 }

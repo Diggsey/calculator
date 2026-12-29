@@ -1,9 +1,8 @@
 //! Treats what is typed as items rather than characters, so that `floor(` is one step for the
 //! cursor and is deleted at once. Positions are in characters.
 
-use engine::functions::{CONSTANTS, FUNCTIONS};
-use engine::units::{self, Unit};
-use engine::{in_name, is_raised, number_length};
+use engine::edit::{Kind, divided, is_single, pieces};
+use engine::units;
 use std::ops::Range;
 
 /// Stands for something that hasn't been typed yet.
@@ -55,62 +54,42 @@ pub fn remove_blank(text: &str, at: usize) -> Option<(String, usize)> {
 }
 
 /// Everything of more than one character that is a single item.
-fn items(chars: &[char]) -> Vec<Range<usize>> {
-    let mut out = vec![];
-    let mut i = 0;
-    while i < chars.len() {
-        let rest = &chars[i..];
-        let length = number_length(rest);
-        if length > 0 {
-            i += length;
-            continue;
-        }
-        let word: String = rest.iter().take_while(|c| in_name(**c)).collect();
-        let length = word.chars().count();
-        let spaced = |text: &str| rest.starts_with(&text.chars().collect::<Vec<_>>());
-        let operator = [" + ", " - ", " * ", " / ", " = ", " to ", " mod ", ", "].into_iter().find(|x| spaced(x));
-        let unit = |chars: &[char]| {
-            let word: String = chars.iter().take_while(|c| in_name(**c) || "°µμ".contains(**c)).collect();
-            let length = word.chars().count();
-            (length > 0 && chars.get(length) != Some(&'(') && Unit::named(&word).is_some()).then_some(length)
+fn items(text: &str) -> Vec<Range<usize>> {
+    let mut out: Vec<Range<usize>> = vec![];
+    let pieces = pieces(text);
+    let mut start = 0;
+    for (i, piece) in pieces.iter().enumerate() {
+        let end = start + piece.text.chars().count();
+        let next = pieces.get(i + 1).map_or("", |p| p.text);
+        let space_before = i > 0 && pieces[i - 1].text.ends_with(' ');
+        let item = match piece.kind {
+            Kind::Symbol if piece.text == "," && next.starts_with(' ') => start..end + 1,
+            _ if ["+", "-", "*", "/", "=", "to", "mod"].contains(&piece.text) && space_before && next.starts_with(' ') => {
+                start - 1..end + 1
+            }
+            Kind::Function if next == "(" => start..end + 1,
+            // With the space before it, unless that goes with an operator.
+            Kind::Unit if space_before && out.last().is_none_or(|x| x.end < start) => start - 1..end,
+            Kind::Unit | Kind::Constant => start..end,
+            _ => start..start,
         };
-        let item = if let Some(operator) = operator {
-            operator.len()
-        } else if let Some(length) = (rest[0] == ' ').then_some(&rest[1..]).and_then(unit) {
-            // With the space before it.
-            1 + length
-        } else if let Some(length) = unit(rest) {
-            length
-        } else if length == 0 {
-            0
-        } else if chars.get(i + length) == Some(&'(')
-            && FUNCTIONS.iter().any(|f| f.name == word || f.aliases.contains(&word.as_str()))
-        {
-            length + 1
-        } else if word == "ans" || CONSTANTS.iter().any(|c| c.name == word) {
-            length
-        } else {
-            0
-        };
-        if item > 1 {
-            out.push(i..i + item);
+        if item.len() > 1 {
+            out.push(item);
         }
-        i += item.max(length).max(1);
+        start = end;
     }
     out
 }
 
 /// The item that ends at the cursor, or starts there if `forwards`.
 pub fn beside(text: &str, at: usize, forwards: bool) -> Option<Range<usize>> {
-    let chars: Vec<char> = text.chars().collect();
-    items(&chars).into_iter().find(|x| if forwards { x.start == at } else { x.end == at })
+    items(text).into_iter().find(|x| if forwards { x.start == at } else { x.end == at })
 }
 
 /// Where the cursor should go instead of the middle of an item: on past it if it was moving
 /// from `before`, or else to the nearest end.
 pub fn snap(text: &str, at: usize, before: Option<usize>) -> usize {
-    let chars: Vec<char> = text.chars().collect();
-    let Some(item) = items(&chars).into_iter().find(|x| x.start < at && at < x.end) else { return at };
+    let Some(item) = items(text).into_iter().find(|x| x.start < at && at < x.end) else { return at };
     let right = match before {
         Some(before) => before < at,
         None => at - item.start >= item.end - at,
@@ -152,84 +131,55 @@ enum End {
 }
 
 fn end(text: &str) -> End {
-    let chars: Vec<char> = text.chars().collect();
-    let Some(last) = chars.last() else { return End::Other };
-    if is_raised(*last) {
-        return End::Raised;
+    match &pieces(text)[..] {
+        [.., number, last] if number.kind == Kind::Number && last.text == "E" => End::Exponent,
+        [.., last] => match last.kind {
+            Kind::Number => End::Number,
+            Kind::Raised => End::Raised,
+            // Nothing after ° would be read as more of it.
+            Kind::Function | Kind::Constant | Kind::Unit | Kind::Name if last.text != "°" => End::Name,
+            _ => End::Other,
+        },
+        [] => End::Other,
     }
-    let mut i = 0;
-    while i < chars.len() {
-        let length = number_length(&chars[i..]);
-        if length > 0 {
-            i += length;
-            match &chars[i..] {
-                [] => return End::Number,
-                ['E'] => return End::Exponent,
-                _ => continue,
-            }
-        }
-        i += chars[i..].iter().take_while(|c| in_name(**c)).count().max(1);
-    }
-    if in_name(*last) || *last == 'π' { End::Name } else { End::Other }
 }
 
 /// What to put between two things so that they stay apart.
 fn between(left: &str, right: &str) -> &'static str {
     let Some(first) = right.chars().next() else { return "" };
-    let number = first.is_ascii_digit() || first == '.';
+    let word = first == '.' || !matches!(pieces(right)[0].kind, Kind::Space | Kind::Raised | Kind::Symbol) && first != '°';
     match end(left) {
-        End::Name if number || in_name(first) || first == 'π' => " ",
+        End::Name if word => " ",
         // 2e and then 3 would be 2000.
         End::Number if matches!(first, 'e' | 'E') => " ",
         _ => "",
     }
 }
 
-/// Where the units that something is divided by start, as in 60/s or 5 J/(kg K).
-fn divisors(chars: &[char]) -> usize {
-    let mut start = chars.len();
-    loop {
-        // The last division that isn't inside brackets.
-        let mut depth = 0;
-        let slash = chars[..start].iter().rposition(|c| {
-            depth += (*c == ')') as i32 - (*c == '(') as i32;
-            depth == 0 && *c == '/'
-        });
-        let Some(slash) = slash.filter(|i| units::is_unit(&chars[i + 1..start].iter().collect::<String>())) else { return start };
-        start = slash;
-        while start > 0 && chars[start - 1] == ' ' {
-            start -= 1;
-        }
-    }
+/// What to have the engine look at, as it doesn't know about blanks. It is just as long.
+fn filled(text: &str) -> String {
+    text.replace(BLANK, "1")
 }
 
 /// Multiplies by a unit when what is there already is divided by one, so that adding m to 60/s
 /// makes 60 m/s and not 60/(s m). A 1 that is only there to be divided goes, if it is `implied`.
 pub fn multiply(before: &str, insert: Insert, implied: bool) -> Option<String> {
     let Insert::Unit(unit) = insert else { return None };
-    let chars: Vec<char> = before.trim_end().chars().collect();
-    let start = divisors(&chars);
-    if start == chars.len() || start == 0 {
-        return None;
-    }
-    let (value, divisors) = (chars[..start].iter().collect::<String>(), chars[start..].iter().collect::<String>());
+    let (value, units, is_whole) = {
+        let filled = filled(before);
+        let found = divided(&filled)?;
+        let at = |n: usize| before.char_indices().nth(n).map_or(before.len(), |(i, _)| i);
+        let start = found.value.chars().count();
+        let end = start + found.units.chars().count();
+        (&before[..at(start)], &before[at(start)..at(end)], found.is_whole)
+    };
     if let Some(rest) = value.strip_suffix('1').filter(|_| implied) {
-        return Some(format!("{rest}{}{divisors}", typed(rest, insert, "")));
+        return Some(format!("{rest}{}{units}", typed(rest, insert, "")));
     }
-    // It only applies to what is just before it if there is a division with spaces, as in
-    // 10 / 2, or of something with a unit already, or a remainder.
-    let mut depth = 0;
-    let term = chars[..start].iter().rev().take_while(|c| {
-        depth += (**c == ')') as i32 - (**c == '(') as i32;
-        depth > 0 || depth == 0 && !"+-−,=".contains(**c)
-    });
-    let term: String = term.collect::<Vec<_>>().into_iter().rev().collect();
-    let has_unit = |text: &str| text.split(|c| !in_name(c)).any(|word| Unit::named(word).is_some());
-    let measured = term.split_once(['/', '÷']).is_some_and(|(top, _)| has_unit(top));
-    if measured || [" /", "/ ", " ÷", "÷ ", " mod "].iter().any(|x| term.contains(x)) {
-        return Some(format!("{} *{}", before.trim_end(), units::typed(unit)));
+    if !is_whole {
+        return Some(format!("{value}{units} *{}", units::typed(unit)));
     }
-    Some(format!("{value}{}{divisors}", typed(&value, insert, "")))
+    Some(format!("{value}{}{units}", typed(value, insert, "")))
 }
 
 /// What to type, so that it is an item of its own wherever the cursor is.
@@ -272,27 +222,11 @@ fn per(unit: &str) -> String {
     units::divided_by(unit).unwrap_or_else(|| format!("/{unit}"))
 }
 
-/// Whether something can have a power after it, or be a factor, without brackets.
-fn is_simple(text: &str) -> bool {
-    let chars: Vec<char> = text.chars().collect();
-    if number_length(&chars) == chars.len() || chars == [BLANK] {
-        return true;
-    }
-    // A name, or something in brackets that may have one before it.
-    let name = chars.iter().take_while(|c| in_name(**c) || **c == 'π').count();
-    let mut depth = 0;
-    let closed = chars[name..].iter().position(|c| {
-        depth += (*c == '(') as i32 - (*c == ')') as i32;
-        depth <= 0
-    });
-    name == chars.len() || (chars[name] == '(' && closed == Some(chars.len() - name - 1))
-}
-
 /// What goes on either side of the selection for something that works on it. `None` for what
 /// replaces it.
 pub fn wrap(before: &str, selected: &str, insert: Insert, after: &str) -> Option<(String, String)> {
     let bracket = |left: &str, right: &str| {
-        if is_simple(selected) { (left.into(), right.into()) } else { (format!("{left}("), format!("){right}")) }
+        if is_single(&filled(selected)) { (left.into(), right.into()) } else { (format!("{left}("), format!("){right}")) }
     };
     let (left, right): (String, String) = match insert {
         Insert::Text("(") => ("(".into(), ")".into()),

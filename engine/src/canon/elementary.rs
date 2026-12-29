@@ -10,7 +10,7 @@ use num_integer::Integer;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 
 impl Canon {
-    pub fn ln(&self) -> Res<Canon> {
+    pub(crate) fn ln(&self) -> Res<Canon> {
         if self.sign()? <= 0 {
             return Err(Error::Domain("ln needs a number greater than zero"));
         }
@@ -61,7 +61,7 @@ impl Canon {
         Ok(out)
     }
 
-    pub fn exp(&self) -> Res<Canon> {
+    pub(crate) fn exp(&self) -> Res<Canon> {
         let mut out = Canon::one();
         for (m, c) in &self.0 {
             let part = match m.iter().next() {
@@ -74,18 +74,18 @@ impl Canon {
     }
 
     /// Splits off the rational multiple of π: self = r·π + rest.
-    pub fn split_pi(&self) -> (Q, Canon) {
+    pub(crate) fn split_pi(&self) -> (Q, Canon) {
         let mut rest = self.clone();
         let r = rest.0.remove(&single(Atom::Pi, Q::one())).unwrap_or_else(Q::zero);
         (r, rest)
     }
 
-    pub fn sin(&self) -> Res<Canon> {
+    pub(crate) fn sin(&self) -> Res<Canon> {
         // sin x = cos(x − π/2)
         self.add(&Canon::term(ratio(-1, 2), single(Atom::Pi, Q::one()))).cos()
     }
 
-    pub fn cos(&self) -> Res<Canon> {
+    pub(crate) fn cos(&self) -> Res<Canon> {
         if let Some(y) = arctan::cosine(self) {
             return Ok(y);
         }

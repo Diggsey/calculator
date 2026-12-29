@@ -49,6 +49,8 @@ The engine, in `engine/src`, in the order that a calculation goes through it:
   it is shown.
 - `session.rs` is what a frontend remembers between calculations: stored values, and which
   form and unit of the answer is shown. `cli` and `gui` are both built on it.
+- `edit.rs` tells a frontend how some text splits up and what a unit added to it would go with,
+  so that typing follows the same rules as working it out.
 - `stop.rs` lets a frontend give up on a calculation.
 
 The identities are in `engine/src/rules`:

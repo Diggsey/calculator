@@ -93,7 +93,7 @@ impl Field {
 
 /// The degree of a field that contains all of these numbers, treating π, e and other
 /// functions as independent unknowns. Not the least such degree. `None` if it's enormous.
-pub fn degree_bound<'a>(xs: impl IntoIterator<Item = &'a Canon>) -> Option<u64> {
+pub(crate) fn degree_bound<'a>(xs: impl IntoIterator<Item = &'a Canon>) -> Option<u64> {
     fn collect(x: &Canon, orders: &mut BTreeMap<Atom, BigInt>, cosines: &mut BigInt) {
         for (atom, e) in x.atoms() {
             let order = orders.entry(atom.clone()).or_insert_with(BigInt::one);
@@ -160,11 +160,11 @@ fn by_transcendental(x: &Canon) -> BTreeMap<Mono, Canon> {
 }
 
 /// True only if `x` is proved to be zero because every algebraic coefficient in it is.
-pub fn vanishes(x: &Canon) -> bool {
+pub(crate) fn vanishes(x: &Canon) -> bool {
     by_transcendental(x).values().all(is_zero)
 }
 
 /// Simplifies the algebraic numbers in `x`.
-pub fn resolve(x: Canon) -> Result<Canon, Error> {
+pub(crate) fn resolve(x: Canon) -> Result<Canon, Error> {
     cyclotomic::simplify(&join_roots(&x)?)
 }

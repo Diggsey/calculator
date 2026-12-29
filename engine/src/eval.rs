@@ -7,10 +7,11 @@ use crate::units::{self, Unit};
 use crate::{Error, functions};
 use std::collections::BTreeMap;
 
+/// Stored values by name.
 pub type Vars = BTreeMap<String, Quantity>;
 
 /// Why a name can't be assigned to, if it can't.
-pub fn reserved(name: &str) -> Option<String> {
+pub(crate) fn reserved(name: &str) -> Option<String> {
     if let Some(unit) = units::describe(name) {
         return Some(format!("'{name}' is a unit, the {unit}"));
     }
@@ -35,7 +36,7 @@ pub(crate) fn unit(text: &str) -> Result<Unit, Error> {
     }
 }
 
-pub fn quantity(text: &str, vars: &Vars) -> Result<Quantity, Error> {
+pub(crate) fn quantity(text: &str, vars: &Vars) -> Result<Quantity, Error> {
     let tree = syntax::read(text).map_err(|e| match &e {
         // There's no use in saying where to put a name that doesn't mean anything.
         Error::Unclear(name) if syntax::is_name(name) && functions::function(name).is_none() && Unit::named(name).is_none() => {

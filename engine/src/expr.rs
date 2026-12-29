@@ -5,13 +5,13 @@ use num_rational::BigRational;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 use std::fmt;
 
-pub type Q = BigRational;
+pub(crate) type Q = BigRational;
 
-pub fn int(n: i64) -> Q {
+pub(crate) fn int(n: i64) -> Q {
     Q::from_integer(BigInt::from(n))
 }
 
-pub fn ratio(n: i64, d: i64) -> Q {
+pub(crate) fn ratio(n: i64, d: i64) -> Q {
     Q::new(BigInt::from(n), BigInt::from(d))
 }
 

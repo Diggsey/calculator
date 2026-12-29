@@ -21,9 +21,9 @@ const MAX_DEPTH: usize = 100;
 const MAX_EXPONENT: i64 = 10_000;
 
 /// The unit that is written before its number, as in pH 7.
-pub const BEFORE: &str = "pH";
+pub(crate) const BEFORE: &str = "pH";
 
-pub enum Node {
+pub(crate) enum Node {
     /// As it was typed.
     Number(String),
     /// Such as 1 2/3.
@@ -56,7 +56,7 @@ pub enum Node {
 
 /// How something in a product is joined to what is before it.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Join {
+pub(crate) enum Join {
     /// The sign it was written with.
     Times(char),
     Beside,
@@ -64,7 +64,7 @@ pub enum Join {
     Mod,
 }
 
-pub enum UnitNode {
+pub(crate) enum UnitNode {
     Named(String),
     Brackets(Box<UnitNode>),
     Power(Box<UnitNode>, Box<Node>),
@@ -74,14 +74,14 @@ pub enum UnitNode {
 }
 
 /// What to convert to.
-pub struct Target {
+pub(crate) struct Target {
     /// Whether it was written as 1/s rather than /s.
     pub one: bool,
     pub unit: UnitNode,
 }
 
 /// A calculation or an answer, as it might be shown.
-pub struct Line {
+pub(crate) struct Line {
     /// What the value is to be stored as.
     pub name: Option<String>,
     /// Whether it starts with ≈.
@@ -107,26 +107,26 @@ fn raised_digit(c: char) -> Option<i64> {
     "⁰¹²³⁴⁵⁶⁷⁸⁹".chars().position(|d| d == c).map(|i| i as i64)
 }
 
-pub fn is_raised(c: char) -> bool {
+fn is_raised(c: char) -> bool {
     c == '⁻' || raised_digit(c).is_some()
 }
 
 /// Whether this can be part of a name. π is always a name of its own, and raised digits are
 /// a power of what is before them.
-pub fn in_name(c: char) -> bool {
+fn in_name(c: char) -> bool {
     (c.is_alphanumeric() || c == '_') && c != 'π' && !is_raised(c)
 }
 
 /// The length of the number that this starts with, or 0.
-pub fn number_length(chars: &[char]) -> usize {
-    let digits = |from: usize| chars.iter().skip(from).take_while(|c| c.is_ascii_digit()).count();
+fn number_length(text: &[u8]) -> usize {
+    let digits = |from: usize| text.iter().skip(from).take_while(|c| c.is_ascii_digit()).count();
     let mut n = digits(0);
-    if chars.get(n) == Some(&'.') && (n > 0 || digits(1) > 0) {
+    if text.get(n) == Some(&b'.') && (n > 0 || digits(1) > 0) {
         n += 1 + digits(n + 1);
     }
     // `2e3` is 2000, but `2e` alone is 2 times e.
-    if n > 0 && matches!(chars.get(n), Some('e' | 'E')) {
-        let start = n + 1 + matches!(chars.get(n + 1), Some('+' | '-')) as usize;
+    if n > 0 && matches!(text.get(n), Some(b'e' | b'E')) {
+        let start = n + 1 + matches!(text.get(n + 1), Some(b'+' | b'-')) as usize;
         if digits(start) > 0 {
             n = start + digits(start);
         }
@@ -135,7 +135,7 @@ pub fn number_length(chars: &[char]) -> usize {
 }
 
 /// The value of a number token.
-pub fn number(text: &str) -> Result<Q, Error> {
+pub(crate) fn number(text: &str) -> Result<Q, Error> {
     let (body, exponent) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
     let (whole, part) = body.split_once('.').unwrap_or((body, ""));
     let n: BigInt = format!("{whole}{part}").parse().map_err(|_| Error::Parse(format!("'{text}' isn't a number")))?;
@@ -149,72 +149,101 @@ pub fn number(text: &str) -> Result<Q, Error> {
     Ok(if scale < 0 { Q::new(n, ten) } else { Q::from_integer(n * ten) })
 }
 
-/// The tokens, and whether there is a space before each one. What is only ever shown and not
-/// typed, such as the … after digits that go on, is refused unless `shown`.
-fn tokens(text: &str, shown: bool) -> Result<(Vec<Token>, Vec<bool>), Error> {
-    let chars: Vec<char> = text.chars().collect();
-    let (mut out, mut spaced) = (vec![], vec![]);
-    let mut i = 0;
-    loop {
-        let from = i;
-        while chars.get(i).is_some_and(|c| c.is_whitespace()) {
-            i += 1;
-        }
-        let Some(&c) = chars.get(i) else { return Ok((out, spaced)) };
-        spaced.push(i > from);
-        let next = chars.get(i + 1).copied();
-        let rest = &chars[i..];
-        let length = number_length(rest);
-        let (token, length) = if length > 0 {
-            let length = length + (shown && rest.get(length) == Some(&'…')) as usize;
-            (Token::Number(rest[..length].iter().collect()), length)
-        } else if is_raised(c) {
-            let digits = rest.iter().skip((c == '⁻') as usize).map_while(|c| raised_digit(*c));
-            let (mut n, mut count) = (0i64, 0);
-            for d in digits {
-                n = n.checked_mul(10).and_then(|n| n.checked_add(d)).ok_or(Error::TooLarge)?;
-                count += 1;
-            }
-            if count == 0 {
-                return error("unexpected '⁻'");
-            }
-            if c == '⁻' { (Token::Raised(-n), count + 1) } else { (Token::Raised(n), count) }
-        } else if c == '*' && next == Some('*') {
-            (Token::Op('^'), 2)
-        } else if c == '°' || (matches!(c, 'Δ' | '∆') && next == Some('°')) {
-            // °C is a unit of its own, not degrees times coulombs.
-            let change = c != '°';
-            let scale = rest.get(1 + change as usize).filter(|c| matches!(c, 'C' | 'F'));
-            if change && scale.is_none() {
-                return error(format!("unexpected '{c}'"));
-            }
-            let name = format!("{}°{}", if change { "Δ" } else { "" }, scale.map_or(String::new(), char::to_string));
-            let length = name.chars().count();
-            (Token::Name(name), length)
-        } else if c == 'π' {
-            (Token::Name("π".into()), 1)
-        } else if in_name(c) {
-            let name: String = rest.iter().take_while(|c| in_name(**c)).collect();
-            let length = name.chars().count();
-            (Token::Name(name), length)
-        } else {
-            let token = match c {
-                '*' | '×' | '·' => Token::Times(c),
-                '÷' => Token::Op('/'),
-                '−' => Token::Op('-'),
-                '+' | '-' | '/' | '^' | '(' | ')' | ',' | '√' | '!' | '%' | '|' => Token::Op(c),
-                '=' | '≈' if shown => Token::Op(c),
-                _ => return error(format!("unexpected '{c}'")),
-            };
-            (token, 1)
-        };
-        out.push(token);
-        i += length;
+/// What the characters at the start of some text make up.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Lexeme {
+    Space,
+    Number,
+    /// Raised digits, or only the sign of a power that isn't finished.
+    Raised,
+    Name,
+    Symbol,
+}
+
+/// What some text starts with, and its length in bytes. The text can't be empty.
+pub(crate) fn scan(text: &str) -> (Lexeme, usize) {
+    let length = |wanted: fn(char) -> bool| text.find(|c| !wanted(c)).unwrap_or(text.len());
+    let c = text.chars().next().unwrap_or_default();
+    let number = number_length(text.as_bytes());
+    if number > 0 {
+        (Lexeme::Number, number)
+    } else if c.is_whitespace() {
+        (Lexeme::Space, length(char::is_whitespace))
+    } else if is_raised(c) {
+        let digits = &text[c.len_utf8()..];
+        (Lexeme::Raised, c.len_utf8() + digits.find(|c| raised_digit(c).is_none()).unwrap_or(digits.len()))
+    } else if let Some(rest) = text.strip_prefix(['Δ', '∆']).filter(|rest| rest.starts_with('°')) {
+        // Only a difference between two temperatures.
+        let scale = rest.starts_with("°C") || rest.starts_with("°F");
+        if scale { (Lexeme::Name, c.len_utf8() + "°C".len()) } else { (Lexeme::Symbol, c.len_utf8()) }
+    } else if c == '°' {
+        // °C is a unit of its own, not degrees times coulombs.
+        let scale = text.starts_with("°C") || text.starts_with("°F");
+        (Lexeme::Name, c.len_utf8() + scale as usize)
+    } else if c == 'π' {
+        (Lexeme::Name, c.len_utf8())
+    } else if in_name(c) {
+        (Lexeme::Name, length(in_name))
+    } else if text.starts_with("**") {
+        (Lexeme::Symbol, 2)
+    } else {
+        (Lexeme::Symbol, c.len_utf8())
     }
 }
 
+/// The value of raised digits.
+fn raised(text: &str) -> Result<i64, Error> {
+    let digits = text.trim_start_matches('⁻');
+    if digits.is_empty() {
+        return error("unexpected '⁻'");
+    }
+    let n = digits.chars().filter_map(raised_digit).try_fold(0i64, |n, d| n.checked_mul(10)?.checked_add(d));
+    n.map(|n| if text.starts_with('⁻') { -n } else { n }).ok_or(Error::TooLarge)
+}
+
+/// The tokens, and whether there is a space before each one. What is only ever shown and not
+/// typed, such as the … after digits that go on, is refused unless `shown`.
+fn tokens(text: &str, shown: bool) -> Result<(Vec<Token>, Vec<bool>), Error> {
+    let (mut out, mut spaced) = (vec![], vec![]);
+    let mut space = false;
+    let mut rest = text;
+    while !rest.is_empty() {
+        let (lexeme, length) = scan(rest);
+        let (text, after) = rest.split_at(length);
+        rest = after;
+        let token = match lexeme {
+            Lexeme::Space => {
+                space = true;
+                continue;
+            }
+            Lexeme::Number => match rest.strip_prefix('…').filter(|_| shown) {
+                Some(after) => {
+                    rest = after;
+                    Token::Number(format!("{text}…"))
+                }
+                None => Token::Number(text.into()),
+            },
+            Lexeme::Raised => Token::Raised(raised(text)?),
+            // The two look the same.
+            Lexeme::Name => Token::Name(text.replace('∆', "Δ")),
+            Lexeme::Symbol if text == "**" => Token::Op('^'),
+            Lexeme::Symbol => match text.chars().next().unwrap_or_default() {
+                c @ ('*' | '×' | '·') => Token::Times(c),
+                '÷' => Token::Op('/'),
+                '−' => Token::Op('-'),
+                c @ ('+' | '-' | '/' | '^' | '(' | ')' | ',' | '√' | '!' | '%' | '|') => Token::Op(c),
+                c @ ('=' | '≈') if shown => Token::Op(c),
+                c => return error(format!("unexpected '{c}'")),
+            },
+        };
+        out.push(token);
+        spaced.push(std::mem::take(&mut space));
+    }
+    Ok((out, spaced))
+}
+
 /// Whether this could be the name of something, if nothing else has it.
-pub fn is_name(text: &str) -> bool {
+pub(crate) fn is_name(text: &str) -> bool {
     tokens(text, false).is_ok_and(|(tokens, _)| tokens == [Token::Name(text.into())]) && text != "π"
 }
 
@@ -231,7 +260,7 @@ struct Parser {
 }
 
 /// Reads a calculation.
-pub fn read(text: &str) -> Result<Node, Error> {
+pub(crate) fn read(text: &str) -> Result<Node, Error> {
     let mut p = Parser::new(text, false)?;
     if p.tokens.is_empty() {
         return error("nothing to calculate");
@@ -242,7 +271,7 @@ pub fn read(text: &str) -> Result<Node, Error> {
 }
 
 /// Reads anything that might be shown: an answer, or a calculation that may store its value.
-pub fn line(text: &str) -> Result<Line, Error> {
+pub(crate) fn line(text: &str) -> Result<Line, Error> {
     let mut p = Parser::new(text, true)?;
     let name = match &p.tokens[..] {
         [Token::Name(name), Token::Op('='), ..] => Some(name.clone()),
@@ -256,7 +285,7 @@ pub fn line(text: &str) -> Result<Line, Error> {
 }
 
 /// Reads a unit as it is displayed. Nothing at all is the unit of a plain number.
-pub fn unit(text: &str) -> Result<Option<UnitNode>, Error> {
+pub(crate) fn unit(text: &str) -> Result<Option<UnitNode>, Error> {
     let mut p = Parser::new(text, false)?;
     if p.tokens.is_empty() {
         return Ok(None);

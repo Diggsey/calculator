@@ -24,7 +24,7 @@ struct Group {
 
 /// True only if `x` is proved to be zero. `is_zero` is asked about the values left once
 /// a layer of logarithms is gone.
-pub fn cancels(x: &Canon, is_zero: IsZero) -> bool {
+pub(crate) fn cancels(x: &Canon, is_zero: IsZero) -> bool {
     let is_log = |a: &Atom| matches!(a, Atom::Ln(_));
     if !x.atoms().any(|(a, _)| is_log(a)) {
         return false;
@@ -38,13 +38,13 @@ pub fn cancels(x: &Canon, is_zero: IsZero) -> bool {
 }
 
 /// A sum of whole multiples of logarithms, written as a single one.
-pub fn joined(x: &Canon) -> Option<Expr> {
+pub(crate) fn joined(x: &Canon) -> Option<Expr> {
     (x.0.len() > 1).then(|| Some(Expr::call(Func::Ln, inside(x)?.to_expr())))?
 }
 
 /// Logarithms with a plain number added, as a multiple of a single logarithm:
 /// 2·ln(1 + e²) − 2 − 2·ln(2) is 2·ln(cosh(1)).
-pub fn gathered(x: &Canon) -> Vec<Expr> {
+pub(crate) fn gathered(x: &Canon) -> Vec<Expr> {
     let is_log = |m: &Mono| m.len() == 1 && m.iter().all(|(a, e)| matches!(a, Atom::Ln(_)) && e.is_one());
     if x.0.len() < 2 || !x.0.keys().any(is_log) || !x.0.keys().all(|m| m.is_empty() || is_log(m)) {
         return vec![];
@@ -65,7 +65,7 @@ pub fn gathered(x: &Canon) -> Vec<Expr> {
 }
 
 /// The fraction equal to a quotient of logarithms, when both are of powers of one number.
-pub fn quotient(x: &Canon) -> Option<Q> {
+pub(crate) fn quotient(x: &Canon) -> Option<Q> {
     let has_log = |(a, e): (&Atom, &Q)| {
         e.is_negative() && matches!(a, Atom::Ln(_)) || matches!(a, Atom::Sum(s) if e.is_negative() && inside(s).is_some())
     };

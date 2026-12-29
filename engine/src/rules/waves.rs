@@ -135,7 +135,7 @@ fn angle_of(top: &Canon, bottom: &Canon) -> Option<Canon> {
 }
 
 /// An angle whose tangent is x, if x is made of sines and cosines.
-pub fn undo_tangent(x: &Canon) -> Option<Canon> {
+pub(crate) fn undo_tangent(x: &Canon) -> Option<Canon> {
     let (top, bottom) = wave_fraction(x)?;
     angle_of(&top, &bottom)
 }
@@ -243,7 +243,7 @@ fn quotient(mut waves: Vec<(Q, Canon, Canon)>) -> Option<Vec<Expr>> {
 }
 
 /// Ways to write x with fewer sines and cosines.
-pub fn rewrites(x: &Canon) -> Vec<Expr> {
+pub(crate) fn rewrites(x: &Canon) -> Vec<Expr> {
     if !x.atoms().any(|(a, _)| trig::is_wave(a) || matches!(a, Atom::Sum(_))) {
         return vec![];
     }

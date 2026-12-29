@@ -16,6 +16,7 @@ use num_traits::Zero;
 
 type Res<T> = Result<T, Error>;
 
+/// An exact value with its unit, for use in later calculations.
 #[derive(Clone, Debug)]
 pub struct Quantity {
     pub(crate) value: Expr,
@@ -53,7 +54,7 @@ impl Quantity {
     }
 
     /// Whether this has no dimension. It may still have a unit, such as %.
-    pub fn is_plain(&self) -> bool {
+    pub(crate) fn is_plain(&self) -> bool {
         self.dimension.is_none()
     }
 

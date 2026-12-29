@@ -24,7 +24,7 @@ const MAX_CONJUGATES: usize = 4;
 
 /// True only if `x` is proved to be zero. `is_zero` is asked about the value left once
 /// a root is gone.
-pub fn cancels(x: &Canon, is_zero: IsZero) -> bool {
+pub(crate) fn cancels(x: &Canon, is_zero: IsZero) -> bool {
     let is_root = |(a, e): &(&Atom, &Q)| matches!(a, Atom::Sum(_)) && !e.is_integer();
     if !x.atoms().any(|f| is_root(&f)) {
         return false;
@@ -135,7 +135,7 @@ fn opposite(a: &Canon, b: &Canon) -> bool {
 /// roots and the sum q of their products in pairs satisfy
 ///   p³ = e₁ + 3pq − 3s,   q³ = e₂ + 3spq − 3s²
 /// so u = pq is a root of a cubic of its own.
-pub fn three_cube_roots(x: &Canon) -> Option<Canon> {
+pub(crate) fn three_cube_roots(x: &Canon) -> Option<Canon> {
     let has_cube_root = |m: &Mono| m.values().any(|e| *e.denom() == BigInt::from(3));
     let (roots, rest): (BTreeMap<_, _>, BTreeMap<_, _>) = x.0.clone().into_iter().partition(|(m, _)| has_cube_root(m));
     if roots.len() != 3 {

@@ -5,18 +5,18 @@ use std::collections::BTreeMap;
 use std::thread::LocalKey;
 
 /// Kept small by starting again whenever it is full.
-pub struct Cache<K, V>(RefCell<BTreeMap<K, V>>);
+pub(crate) struct Cache<K, V>(RefCell<BTreeMap<K, V>>);
 
 const MAX_KNOWN: usize = 1_000;
 
 impl<K: Ord + 'static, V: Clone + 'static> Cache<K, V> {
-    pub const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Cache(RefCell::new(BTreeMap::new()))
     }
 }
 
 /// What `make` gives for this key, from the cache if it is there. An error isn't kept.
-pub fn cached<K: Ord, V: Clone, E>(
+pub(crate) fn cached<K: Ord, V: Clone, E>(
     cache: &'static LocalKey<Cache<K, V>>,
     key: K,
     make: impl FnOnce(&K) -> Result<V, E>,
@@ -37,7 +37,7 @@ pub fn cached<K: Ord, V: Clone, E>(
 }
 
 /// As `cached`, for something that can't fail.
-pub fn cached_value<K: Ord, V: Clone>(cache: &'static LocalKey<Cache<K, V>>, key: K, make: impl FnOnce(&K) -> V) -> V {
+pub(crate) fn cached_value<K: Ord, V: Clone>(cache: &'static LocalKey<Cache<K, V>>, key: K, make: impl FnOnce(&K) -> V) -> V {
     match cached(cache, key, |key| Ok::<_, std::convert::Infallible>(make(key))) {
         Ok(value) => value,
     }

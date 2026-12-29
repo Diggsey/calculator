@@ -147,7 +147,7 @@ fn undoes(f: Func, arg: &Expr) -> bool {
 
 /// The cost of one specific tree, on the extractor's scale plus
 /// penalties that need to see more than one node at a time.
-pub fn cost(x: &Expr) -> u64 {
+pub(crate) fn cost(x: &Expr) -> u64 {
     let below = |xs: &[Expr]| xs.iter().map(cost).sum::<u64>() + xs.len() as u64 - 1;
     match x {
         Expr::Num(q) => digits(q),
@@ -192,7 +192,7 @@ pub fn cost(x: &Expr) -> u64 {
 /// Returns forms equal to `seeds`, cheapest first. The seeds must all be equal to
 /// each other, as must the members of each list in `parts`, and every expression in
 /// `positive` must be greater than zero.
-pub fn equal_forms(seeds: &[Expr], parts: &[Vec<Expr>], positive: &[Expr]) -> Vec<Expr> {
+pub(crate) fn equal_forms(seeds: &[Expr], parts: &[Vec<Expr>], positive: &[Expr]) -> Vec<Expr> {
     let mut found = search(seeds, parts, positive).unwrap_or_else(|e| {
         // The seeds alone are still a correct answer, just a less tidy one.
         debug_assert!(false, "form search failed: {e}");

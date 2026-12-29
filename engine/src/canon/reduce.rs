@@ -11,7 +11,7 @@ use num_integer::Integer;
 
 /// How much to do to recognise what is equal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Effort {
+pub(super) enum Effort {
     /// Only what follows from working it out.
     Direct,
     /// Every proof there is.
@@ -21,12 +21,12 @@ pub enum Effort {
 /// The standard form of an expression. A value that can be shown to be zero by any means
 /// the calculator has comes back as exactly zero, wherever it is in the expression, so a
 /// divisor is judged just as it would be on its own.
-pub fn canon(x: &Expr) -> Res<Canon> {
+pub(crate) fn canon(x: &Expr) -> Res<Canon> {
     normalize(x, Effort::Full)
 }
 
 /// As `canon`, but without the proofs. Used on what the search for other forms finds.
-pub fn canon_direct(x: &Expr) -> Res<Canon> {
+pub(crate) fn canon_direct(x: &Expr) -> Res<Canon> {
     normalize(x, Effort::Direct)
 }
 

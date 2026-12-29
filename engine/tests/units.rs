@@ -813,3 +813,12 @@ fn every_form_reads_back_in_its_unit() {
         }
     }
 }
+
+#[test]
+fn asking_for_too_much() {
+    let answer = evaluate("(1/3) km", &Vars::new()).unwrap();
+    let missing = answer.units().len();
+    assert!(answer.views_in(missing, 12).is_err() && answer.quantity(missing).is_err());
+    let decimal = |digits| answer.views(digits).pop().unwrap().text;
+    assert_eq!(decimal(usize::MAX), decimal(engine::MAX_DIGITS));
+}

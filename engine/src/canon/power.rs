@@ -104,7 +104,7 @@ pub(super) fn gather_powers(x: Canon) -> Canon {
 }
 
 /// Prime factors of a positive integer. A factor beyond the search limit is returned whole.
-pub fn factor(n: &BigInt) -> Vec<(BigInt, u32)> {
+pub(crate) fn factor(n: &BigInt) -> Vec<(BigInt, u32)> {
     let mut n = n.clone();
     let mut out = vec![];
     let limit: u32 = if n.bits() > 2000 { 2_000 } else { 100_000 };
@@ -132,7 +132,7 @@ pub fn factor(n: &BigInt) -> Vec<(BigInt, u32)> {
 }
 
 /// c^q for positive c, split into a rational times roots of primes.
-pub fn rational_power(c: &Q, q: &Q) -> Res<Canon> {
+pub(crate) fn rational_power(c: &Q, q: &Q) -> Res<Canon> {
     let mut m = Mono::new();
     for (n, sign) in [(c.numer(), 1), (c.denom(), -1)] {
         for (prime, k) in factor(n) {
@@ -210,7 +210,7 @@ impl Canon {
         }
     }
 
-    pub fn pow(&self, q: &Q) -> Res<Canon> {
+    pub(crate) fn pow(&self, q: &Q) -> Res<Canon> {
         if q.is_zero() {
             return Ok(Canon::one());
         }
@@ -418,7 +418,7 @@ impl Canon {
     }
 
     /// √(1 ± sin 2a) = |sin a ± cos a|, when this is a multiple of such a root.
-    pub fn sine_root(&self) -> Option<Expr> {
+    pub(crate) fn sine_root(&self) -> Option<Expr> {
         let (m, q) = self.0.iter().next().filter(|_| self.0.len() == 1)?;
         let (atom, sum) = m.iter().find_map(|(a, e)| match a {
             Atom::Sum(s) if *e == ratio(1, 2) => Some((a, s)),
@@ -438,7 +438,7 @@ impl Canon {
     }
 
     /// Finds r with r^k = self a term at a time, largest first, as in long division.
-    pub fn polynomial_root(&self, k: i64) -> Option<Canon> {
+    pub(crate) fn polynomial_root(&self, k: i64) -> Option<Canon> {
         let leading = |c: &Canon| c.0.iter().max_by(|a, b| degree_cmp(a.0, b.0)).map(|(m, q)| (m.clone(), q.clone()));
         let (m, q) = leading(self)?;
         if q.is_negative() || !atoms_positive(&m) && m.values().any(|e| !(e / int(k)).is_integer()) {

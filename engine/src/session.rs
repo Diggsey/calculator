@@ -2,13 +2,14 @@
 //! of its forms and units is shown.
 
 use crate::{Answer, Error, Form, Quantity, Vars, View};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The most digits that can be asked for.
 pub const MAX_DIGITS: usize = 1000;
 /// What the last answer is stored as.
 pub const ANSWER: &str = "ans";
 
+/// Everything that is remembered from one calculation to the next.
 #[derive(Clone, Debug)]
 pub struct Session {
     vars: Vars,
@@ -27,7 +28,30 @@ pub struct Session {
     unit: usize,
 }
 
+/// Each stored value as `Session::save` writes it, with its name.
+fn saved_lines(saved: &str) -> impl Iterator<Item = (&str, &str)> {
+    saved.lines().map(|line| (line.split('\t').next().unwrap_or_default(), line))
+}
+
+/// The names in a list of stored values, as `Session::save` writes them.
+pub fn saved_names(saved: &str) -> impl Iterator<Item = &str> {
+    saved_lines(saved).map(|(name, _)| name)
+}
+
+/// Puts together two lists from `Session::save` that both started out as `before`. If both
+/// have changed a value it is as in `ours`, and one that is only missing from `theirs` is kept.
+pub fn merge_saved(before: &str, ours: &str, theirs: &str) -> String {
+    let [before, ours, theirs] = [before, ours, theirs].map(|saved| saved_lines(saved).collect::<BTreeMap<_, _>>());
+    let names: BTreeSet<&str> = ours.keys().chain(theirs.keys()).copied().collect();
+    let line = |name| match (ours.get(name), theirs.get(name)) {
+        (mine, Some(line)) if before.get(name) == mine => Some(line),
+        (mine, _) => mine,
+    };
+    names.into_iter().filter_map(line).map(|line| format!("{line}\n")).collect()
+}
+
 impl Session {
+    /// Starts with nothing stored. `digits` is how many to show in a decimal.
     pub fn new(digits: usize) -> Session {
         let digits = digits.clamp(1, MAX_DIGITS);
         Session {
@@ -65,7 +89,7 @@ impl Session {
 
     /// Has `save` include these values without bringing them back.
     pub fn set_aside(&mut self, saved: &str) {
-        self.lost.extend(saved.lines().zip(crate::saved_names(saved)).map(|(line, name)| (name.into(), line.into())));
+        self.lost.extend(saved_lines(saved).map(|(name, line)| (name.into(), line.into())));
     }
 
     /// Brings back values that were saved. Returns the names of any that couldn't be, which
@@ -77,7 +101,7 @@ impl Session {
             let name = parts.next().unwrap_or_default();
             let rest: Vec<&str> = parts.collect();
             // A later version may have taken the name for something else.
-            let free = name == ANSWER || crate::reserved(name).is_none();
+            let free = name == ANSWER || crate::eval::reserved(name).is_none();
             let value = <[&str; 3]>::try_from(rest).ok().filter(|_| free).and_then(|x| Quantity::restored(x).ok());
             match value {
                 Some(value) => drop(self.vars.insert(name.into(), value)),
@@ -130,6 +154,7 @@ impl Session {
         self.current
     }
 
+    /// The form that is shown, if there is an answer.
     pub fn shown(&self) -> Option<&View> {
         self.views.get(self.current)
     }
@@ -157,10 +182,12 @@ impl Session {
         others.filter_map(line).collect()
     }
 
+    /// Shows the next unit that the answer can be shown in, going around at the end.
     pub fn next_unit(&mut self) {
         self.step_unit(1);
     }
 
+    /// As `next_unit`, the other way.
     pub fn previous_unit(&mut self) {
         let count = self.answer.as_ref().map_or(1, |a| a.units().len());
         self.step_unit(count - 1);
@@ -177,7 +204,7 @@ impl Session {
     /// Shows a unit by its position in `units`, keeping to the same kind of form. Fails if
     /// the answer can't be shown in it, as 0 W can't be in dBm.
     pub fn select_unit(&mut self, unit: usize) -> Result<(), Error> {
-        let Some(answer) = self.answer.as_ref().filter(|a| unit < a.units().len()) else {
+        let Some(answer) = &self.answer else {
             return Err(Error::Units("there is no such unit to show".into()));
         };
         let (views, value) = (answer.views_in(unit, self.shown)?, answer.quantity(unit)?);
@@ -196,10 +223,12 @@ impl Session {
         }
     }
 
+    /// Shows the next form, going around at the end.
     pub fn next(&mut self) {
         self.step(1);
     }
 
+    /// As `next`, the other way.
     pub fn previous(&mut self) {
         self.step(self.views.len().saturating_sub(1));
     }
@@ -465,5 +494,13 @@ mod tests {
         assert_eq!(lost, ["x", "m", "z", "w"].map(String::from));
         assert_eq!(s.enter("y").unwrap()[0].text, "2 km");
         assert_eq!(Session::new(12).restore(""), [""; 0]);
+    }
+
+    #[test]
+    fn putting_together_what_two_have_saved() {
+        // `ours` has changed x and forgotten z, and `theirs` has changed x and y.
+        let merged = merge_saved("x\t1\ny\t1\nz\t1\n", "a\t1\nx\t2\ny\t1\n", "b\t1\nx\t3\ny\t2\nz\t1\n");
+        assert_eq!(merged, "a\t1\nb\t1\nx\t2\ny\t2\n");
+        assert_eq!(merge_saved("x\t1\n", "x\t1\n", ""), "x\t1\n");
     }
 }

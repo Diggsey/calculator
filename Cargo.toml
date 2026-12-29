@@ -7,6 +7,7 @@ resolver = "3"
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+publish = false
 
 # The random tests do a lot of arithmetic, and take several times longer unoptimised.
 [profile.dev]

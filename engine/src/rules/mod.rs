@@ -1,16 +1,16 @@
 //! Identities, each of which either proves that something is zero or finds a shorter way to
 //! write it.
 
-pub mod algebraic;
-pub mod arctan;
-pub mod complex;
-pub mod congruence;
-pub mod cyclotomic;
-pub mod denest;
-pub mod factor;
-pub mod field;
-pub mod hyperbolic;
-pub mod logs;
-pub mod roots;
-pub mod trig;
-pub mod waves;
+pub(crate) mod algebraic;
+pub(crate) mod arctan;
+pub(crate) mod complex;
+pub(crate) mod congruence;
+pub(crate) mod cyclotomic;
+pub(crate) mod denest;
+pub(crate) mod factor;
+pub(crate) mod field;
+pub(crate) mod hyperbolic;
+pub(crate) mod logs;
+pub(crate) mod roots;
+pub(crate) mod trig;
+pub(crate) mod waves;

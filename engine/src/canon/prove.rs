@@ -7,7 +7,7 @@ use num_traits::Zero;
 use std::cell::Cell;
 
 /// Says whether a value is proved to be zero.
-pub type IsZero = fn(&Canon) -> bool;
+pub(crate) type IsZero = fn(&Canon) -> bool;
 
 const MAX_PROOF_DEPTH: u32 = 8;
 
@@ -17,12 +17,12 @@ thread_local! {
 }
 
 /// Whether this is part of a proof.
-pub fn proving() -> bool {
+pub(super) fn proving() -> bool {
     DEPTH.get() > 0
 }
 
 /// True only if `x` is proved to be zero, by any means available.
-pub fn is_zero(x: &Canon) -> bool {
+pub(super) fn is_zero(x: &Canon) -> bool {
     if let Some(q) = x.as_num() {
         return q.is_zero();
     }

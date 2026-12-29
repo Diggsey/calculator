@@ -8,14 +8,17 @@ use crate::syntax::{self, BEFORE, Join, Node, UnitNode};
 /// Something to draw. Brackets that the layout makes unnecessary have been left out.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Math {
+    /// Written as it is.
     Text(String),
     /// Side by side.
     Row(Vec<Math>),
+    /// One thing over another.
     Fraction(Box<Math>, Box<Math>),
     /// A base, and what is raised.
     Power(Box<Math>, Box<Math>),
     /// The degree, unless it is a square root, and what is inside.
     Root(Option<Box<Math>>, Box<Math>),
+    /// Inside round brackets.
     Brackets(Box<Math>),
     /// The size of something, between upright lines.
     Bars(Box<Math>),

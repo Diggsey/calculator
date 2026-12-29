@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 const MAX_ATOMS: usize = 12;
 
 /// `None` if nothing in `x` could be combined.
-pub fn unify(x: &Canon, is_zero: IsZero) -> Option<Canon> {
+pub(crate) fn unify(x: &Canon, is_zero: IsZero) -> Option<Canon> {
     let joined = join_exponents(x);
     let mut changed = joined.is_some();
     let mut x = joined.unwrap_or_else(|| x.clone());

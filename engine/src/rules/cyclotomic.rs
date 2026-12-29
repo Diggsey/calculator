@@ -21,7 +21,7 @@ const MAX_ORDER: usize = 600;
 const MAX_POWER: i64 = 50;
 
 /// The denominator q of cos(p/q·π).
-pub fn cosine_denominator(x: &Canon) -> Option<BigInt> {
+pub(crate) fn cosine_denominator(x: &Canon) -> Option<BigInt> {
     let (m, r) = x.0.iter().next()?;
     (x.0.len() == 1 && *m == single(Atom::Pi, Q::one())).then(|| r.denom().clone())
 }
@@ -180,7 +180,7 @@ fn remove_cosines(terms: &[(Mono, Q)]) -> Result<Option<Canon>, Error> {
 }
 
 /// Removes the cosines of fractions of π from `x` wherever they cancel out.
-pub fn simplify(x: &Canon) -> Result<Canon, Error> {
+pub(crate) fn simplify(x: &Canon) -> Result<Canon, Error> {
     if !x.atoms().any(|(a, _)| is_cosine(a)) {
         return Ok(x.clone());
     }

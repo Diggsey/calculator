@@ -8,7 +8,7 @@ use crate::{Error, forms, numeric};
 use num_traits::Zero;
 use std::collections::{HashSet, VecDeque};
 
-pub enum Forms {
+pub(crate) enum Forms {
     Listed(Vec<(Form, Expr)>),
     Number(Q),
 }
@@ -133,13 +133,13 @@ fn number_among<'a>(value: &Canon, forms: impl IntoIterator<Item = &'a Expr>) ->
 }
 
 /// Whether the search shows that `value` is zero.
-pub fn hidden_zero(value: &Canon) -> bool {
+pub(crate) fn hidden_zero(value: &Canon) -> bool {
     number_among(value, &search(value)).is_some_and(|q| q.is_zero())
 }
 
 /// Exact forms with their labels, simplest first. Also returns a plain number equal to
 /// `value` if the search exposed one that `value` itself doesn't show.
-pub fn exact(original: &Expr, value: &Canon) -> Result<Forms, Error> {
+pub(crate) fn exact(original: &Expr, value: &Canon) -> Result<Forms, Error> {
     let expanded = value.to_expr();
     // The exact core and this check share no code beyond the expression type.
     if numeric::agree(original, &expanded) == Some(false) {

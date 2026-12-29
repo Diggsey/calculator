@@ -20,12 +20,12 @@ const MAX_MULTIPLE: i64 = 24;
 /// Factoring polynomials in a sine of a higher degree than this is slow.
 const MAX_SINE_DEGREE: i64 = 8;
 
-pub fn is_wave(a: &Atom) -> bool {
+pub(crate) fn is_wave(a: &Atom) -> bool {
     matches!(a, Atom::Sin(_) | Atom::Cos(_))
 }
 
 /// The angle a such that this atom is cos(a).
-pub fn as_cosine(a: &Atom) -> Option<Canon> {
+pub(crate) fn as_cosine(a: &Atom) -> Option<Canon> {
     match a {
         Atom::Cos(x) => Some(x.clone()),
         Atom::Sin(x) => Some(x.add(&Canon::num_pi(ratio(-1, 2)))),
@@ -34,7 +34,7 @@ pub fn as_cosine(a: &Atom) -> Option<Canon> {
 }
 
 /// Rewrites products of waves as sums. Waves in denominators are left where they are.
-pub fn product_to_sum(x: &Canon) -> Res<Canon> {
+pub(crate) fn product_to_sum(x: &Canon) -> Res<Canon> {
     let mut out = Canon::default();
     for (m, q) in &x.0 {
         let (waves, rest): (Mono, Mono) =
@@ -141,7 +141,7 @@ fn times(x: &Canon, by: &Mono) -> Res<Canon> {
 
 /// Multiplies through by the denominators, which are already known not to be zero. The
 /// result is zero exactly when `x` is.
-pub fn clear_denominators(x: &Canon) -> Res<Canon> {
+pub(crate) fn clear_denominators(x: &Canon) -> Res<Canon> {
     let mut x = x.clone();
     // Multiplying out one denominator can bring up another nested inside it.
     for _ in 0..4 {
@@ -168,7 +168,7 @@ fn constant(x: &Canon) -> Option<Q> {
 }
 
 /// x as top/bottom, with no denominators left in either.
-pub fn fraction(x: &Canon) -> Option<(Canon, Canon)> {
+pub(crate) fn fraction(x: &Canon) -> Option<(Canon, Canon)> {
     let (mut top, mut bottom) = (x.clone(), Canon::one());
     for _ in 0..4 {
         let clear = denominators(&top);
@@ -188,7 +188,7 @@ fn weight(x: &Canon) -> (usize, Q) {
 }
 
 /// Other ways to write `x` using the identities. Any that are too long are left out.
-pub fn alternatives(x: &Canon) -> Vec<Canon> {
+pub(crate) fn alternatives(x: &Canon) -> Vec<Canon> {
     if !x.atoms().any(|(a, _)| is_wave(a)) {
         return vec![];
     }
@@ -200,13 +200,13 @@ pub fn alternatives(x: &Canon) -> Vec<Canon> {
 }
 
 /// x with every angle a multiple of a shared one.
-pub fn with_common_angle(x: &Canon) -> Option<Canon> {
+pub(crate) fn with_common_angle(x: &Canon) -> Option<Canon> {
     x.atoms().any(|(a, _)| is_wave(a)).then(|| common_angle(x, false).ok())?
 }
 
 /// Ways to write x as a polynomial in one sine, each with that sine. Its place is taken by
 /// `Atom::Unknown`, as even powers of a sine itself always turn into cosines.
-pub fn in_one_sine(x: &Canon) -> Vec<(Canon, Canon)> {
+pub(crate) fn in_one_sine(x: &Canon) -> Vec<(Canon, Canon)> {
     let squared = x.atoms().filter_map(|(a, e)| match a {
         Atom::Cos(u) if *e >= int(2) => Some(u.clone()),
         _ => None,
@@ -298,7 +298,7 @@ fn sum_to_product(x: &Canon) -> Res<Canon> {
 }
 
 /// Writes a sum of fractions as one fraction, returned as its top and bottom.
-pub fn single_fraction(x: &Canon) -> Option<(Canon, Vec<Canon>)> {
+pub(crate) fn single_fraction(x: &Canon) -> Option<(Canon, Vec<Canon>)> {
     let mut bottom = Mono::new();
     for (atom, e) in x.atoms().filter(|(_, e)| e.is_negative()) {
         let most = bottom.entry(atom.clone()).or_insert_with(Q::zero);
@@ -321,7 +321,7 @@ pub fn single_fraction(x: &Canon) -> Option<(Canon, Vec<Canon>)> {
 }
 
 /// Replaces `x` by a simpler equal form if the identities give one.
-pub fn simplify(x: Canon) -> Canon {
+pub(crate) fn simplify(x: Canon) -> Canon {
     let worthwhile = x.atoms().any(|(a, e)| is_wave(a) || (matches!(a, Atom::Sum(_)) && e.is_negative()));
     if !worthwhile || weight(&x) <= (1, Q::one()) {
         return x;

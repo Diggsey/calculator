@@ -17,17 +17,17 @@ use std::cmp::Ordering;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
-pub use power::{factor, rational_power};
-pub use prove::IsZero;
-pub use reduce::{canon, canon_direct};
+pub(crate) use power::{factor, rational_power};
+pub(crate) use prove::IsZero;
+pub(crate) use reduce::{canon, canon_direct};
 
-pub type Res<T> = Result<T, Error>;
+pub(crate) type Res<T> = Result<T, Error>;
 
 /// Something that can't be broken down further. `Int` holds a prime (or a factor too
 /// large to split) under a fractional exponent, or one too large to multiply out; `Sum`
 /// always holds a positive sum.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Atom {
+pub(crate) enum Atom {
     Int(BigInt),
     Pi,
     /// e raised to this product; plain e is `Exp` of the empty product.
@@ -41,11 +41,11 @@ pub enum Atom {
     Unknown,
 }
 
-pub type Mono = BTreeMap<Atom, Q>;
+pub(crate) type Mono = BTreeMap<Atom, Q>;
 
 /// A sum of coefficient × product. Empty means exactly zero.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Default)]
-pub struct Canon(pub BTreeMap<Mono, Q>);
+pub(crate) struct Canon(pub BTreeMap<Mono, Q>);
 
 const MAX_TERMS: usize = 400;
 /// The most terms that a sum is multiplied or divided out to.
@@ -64,11 +64,11 @@ fn degree_cmp(a: &Mono, b: &Mono) -> Ordering {
     Ordering::Equal
 }
 
-pub fn single(atom: Atom, e: Q) -> Mono {
+pub(crate) fn single(atom: Atom, e: Q) -> Mono {
     if e.is_zero() { Mono::new() } else { Mono::from([(atom, e)]) }
 }
 
-pub fn merge(a: &Mono, b: &Mono, sign: i64) -> Mono {
+pub(crate) fn merge(a: &Mono, b: &Mono, sign: i64) -> Mono {
     let mut out = a.clone();
     for (atom, e) in b {
         let total = out.get(atom).cloned().unwrap_or_else(Q::zero) + e * int(sign);
@@ -82,28 +82,28 @@ pub fn merge(a: &Mono, b: &Mono, sign: i64) -> Mono {
 }
 
 impl Canon {
-    pub fn num(q: Q) -> Canon {
+    pub(crate) fn num(q: Q) -> Canon {
         Canon::term(q, Mono::new())
     }
 
-    pub fn one() -> Canon {
+    pub(crate) fn one() -> Canon {
         Canon::num(Q::one())
     }
 
     /// r·π
-    pub fn num_pi(r: Q) -> Canon {
+    pub(crate) fn num_pi(r: Q) -> Canon {
         Canon::term(r, single(Atom::Pi, Q::one()))
     }
 
-    pub fn term(q: Q, m: Mono) -> Canon {
+    pub(crate) fn term(q: Q, m: Mono) -> Canon {
         if q.is_zero() { Canon::default() } else { Canon(BTreeMap::from([(m, q)])) }
     }
 
-    pub fn atom(a: Atom) -> Canon {
+    pub(crate) fn atom(a: Atom) -> Canon {
         Canon::term(Q::one(), single(a, Q::one()))
     }
 
-    pub fn as_num(&self) -> Option<Q> {
+    pub(crate) fn as_num(&self) -> Option<Q> {
         match self.0.len() {
             0 => Some(Q::zero()),
             1 => self.0.get(&Mono::new()).cloned(),
@@ -112,11 +112,11 @@ impl Canon {
     }
 
     /// Every factor of every term, with its power.
-    pub fn atoms(&self) -> impl Iterator<Item = (&Atom, &Q)> {
+    pub(crate) fn atoms(&self) -> impl Iterator<Item = (&Atom, &Q)> {
         self.0.keys().flatten()
     }
 
-    pub fn add(&self, o: &Canon) -> Canon {
+    pub(crate) fn add(&self, o: &Canon) -> Canon {
         let mut out = self.clone();
         out.include(o.clone());
         out
@@ -139,22 +139,22 @@ impl Canon {
         }
     }
 
-    pub fn sub(&self, o: &Canon) -> Canon {
+    pub(crate) fn sub(&self, o: &Canon) -> Canon {
         self.add(&o.neg())
     }
 
-    pub fn neg(&self) -> Canon {
+    pub(crate) fn neg(&self) -> Canon {
         self.scale(&int(-1))
     }
 
-    pub fn scale(&self, k: &Q) -> Canon {
+    pub(crate) fn scale(&self, k: &Q) -> Canon {
         if k.is_zero() {
             return Canon::default();
         }
         Canon(self.0.iter().map(|(m, q)| (m.clone(), q * k)).collect())
     }
 
-    pub fn mul(&self, o: &Canon) -> Res<Canon> {
+    pub(crate) fn mul(&self, o: &Canon) -> Res<Canon> {
         self.mul_plain(o)?.cancel()
     }
 
@@ -165,7 +165,7 @@ impl Canon {
         Ok(Canon::term(p * q, factors))
     }
 
-    pub fn mul_plain(&self, o: &Canon) -> Res<Canon> {
+    pub(crate) fn mul_plain(&self, o: &Canon) -> Res<Canon> {
         if self.0.len() * o.0.len() > MAX_TERMS {
             return Err(Error::TooComplex);
         }
@@ -179,7 +179,7 @@ impl Canon {
     }
 
     /// Proven sign; exact zero is recognised structurally.
-    pub fn sign(&self) -> Res<i32> {
+    pub(crate) fn sign(&self) -> Res<i32> {
         if let Some(q) = self.as_num() {
             return Ok(q.numer().sign() as i32 - 1);
         }
@@ -191,12 +191,12 @@ impl Canon {
         Ok(self.scale(&int(if self.sign()? < 0 { -1 } else { 1 })))
     }
 
-    pub fn is_radical(&self) -> bool {
+    pub(crate) fn is_radical(&self) -> bool {
         self.0.keys().all(|m| m.keys().all(|a| matches!(a, Atom::Int(_))))
     }
 
     /// Positive rational that divides every coefficient, leaving coprime integers.
-    pub fn content(&self) -> Q {
+    pub(crate) fn content(&self) -> Q {
         let mut n = BigInt::zero();
         let mut d = BigInt::one();
         for q in self.0.values() {
@@ -223,7 +223,7 @@ impl Canon {
     }
 
     /// Divides out sums that appear both above and below the line.
-    pub fn cancel(mut self) -> Res<Canon> {
+    pub(crate) fn cancel(mut self) -> Res<Canon> {
         'again: loop {
             let below: BTreeSet<(Atom, Q)> = self
                 .0
@@ -255,7 +255,7 @@ impl Canon {
     }
 
     /// Exact polynomial division, or `None` if there is a remainder.
-    pub fn divide(&self, by: &Canon) -> Res<Option<Canon>> {
+    pub(crate) fn divide(&self, by: &Canon) -> Res<Option<Canon>> {
         let shared =
             |c: &Canon| -> BTreeSet<Atom> { c.atoms().map(|(a, _)| a.clone()).filter(|a| !matches!(a, Atom::Int(_))).collect() };
         if self.0.len() < 2 || !shared(by).is_subset(&shared(self)) {
@@ -277,7 +277,7 @@ impl Canon {
     }
 
     /// Splits a sum into the largest single term that divides it, and what is left.
-    pub fn split_common(&self) -> (Canon, Canon) {
+    pub(crate) fn split_common(&self) -> (Canon, Canon) {
         let mut common = Mono::new();
         for atom in self.0.keys().flat_map(|m| m.keys()) {
             let powers = self.0.keys().map(|m| m.get(atom).cloned().unwrap_or_else(Q::zero));
@@ -293,7 +293,7 @@ impl Canon {
 }
 
 /// Moves whole powers out of the product where they simplify: √2·√2 becomes 2.
-pub fn settle(mut coef: Q, m: Mono) -> Res<Canon> {
+pub(crate) fn settle(mut coef: Q, m: Mono) -> Res<Canon> {
     let mut kept = Mono::new();
     let mut extra = vec![];
     for (atom, e) in m {

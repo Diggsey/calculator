@@ -22,12 +22,15 @@ const MAX_PRODUCT_BITS: u64 = 200_000;
 /// The most decimal places to round to, on either side of the point.
 const MAX_PLACES: i64 = 1_000;
 
+/// A function that can be used in a calculation.
 pub struct Function {
+    /// What it is called.
     pub name: &'static str,
     /// Other names for the same function.
     pub aliases: &'static [&'static str],
     /// How to write it, such as `root(x, n)`.
     pub usage: &'static str,
+    /// What it does, in a few words.
     pub about: &'static str,
     /// The fewest and the most arguments.
     pub arguments: (usize, usize),
@@ -70,9 +73,13 @@ pub(crate) enum Drawn {
     Bars,
 }
 
+/// A number with a name of its own.
 pub struct Constant {
+    /// What it is called.
     pub name: &'static str,
+    /// Other names for the same number.
     pub aliases: &'static [&'static str],
+    /// What it is, in a few words.
     pub about: &'static str,
     pub(crate) value: fn() -> Expr,
 }
@@ -94,6 +101,7 @@ macro_rules! function {
     };
 }
 
+/// Every function.
 #[rustfmt::skip]
 pub const FUNCTIONS: &[Function] = &[
     function!("sqrt(x)", "square root", "sqrt", 1, 1, |a| Ok(a[0].clone().powq(ratio(1, 2)))).units(Units::Root(Some(2))).drawn(Drawn::Root(None)),
@@ -132,6 +140,7 @@ pub const FUNCTIONS: &[Function] = &[
     function!("nPr(n, r)", "ways to arrange r of n things", "nPr" | "npr", 2, 2, arrangements),
 ];
 
+/// Every constant.
 pub const CONSTANTS: &[Constant] = &[
     Constant { name: "pi", aliases: &["π"], about: "circumference / diameter", value: || Expr::Pi },
     Constant { name: "tau", aliases: &["τ"], about: "2 pi", value: || Expr::Mul(vec![Expr::int(2), Expr::Pi]) },

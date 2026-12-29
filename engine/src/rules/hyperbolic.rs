@@ -48,7 +48,7 @@ fn product(m: &Mono) -> Expr {
     Expr::Mul(out)
 }
 
-pub fn rewrite(x: &Canon) -> Option<Expr> {
+pub(crate) fn rewrite(x: &Canon) -> Option<Expr> {
     let mut left: Vec<(&Mono, &Q)> = x.0.iter().collect();
     let mut out = vec![];
     while let Some(a) = left.pop() {

@@ -5,7 +5,7 @@
 mod ball;
 mod real;
 
-pub use ball::Ball;
+pub(crate) use ball::Ball;
 
 use crate::Error;
 use crate::expr::{Expr, Func, Q};
@@ -28,7 +28,7 @@ fn limit(x: &Expr) -> u64 {
 }
 
 /// Evaluates to about `w` significant bits. `None` means that is not enough to finish.
-pub fn real(x: &Expr, w: u64) -> Option<Real> {
+pub(crate) fn real(x: &Expr, w: u64) -> Option<Real> {
     crate::stop::check();
     match x {
         Expr::Num(q) => Some(Real::rational(q, w)),
@@ -67,16 +67,16 @@ pub fn real(x: &Expr, w: u64) -> Option<Real> {
 }
 
 /// The value in units of 2^-p.
-pub fn eval(x: &Expr, p: u64) -> Option<Ball> {
+pub(crate) fn eval(x: &Expr, p: u64) -> Option<Ball> {
     real(x, p)?.to_fixed(p)
 }
 
 /// The proven sign, or `None` if the value is too close to zero to tell.
-pub fn sign(x: &Expr) -> Option<i32> {
+pub(crate) fn sign(x: &Expr) -> Option<i32> {
     sign_within(x, limit(x))
 }
 
-pub fn sign_within(x: &Expr, max_bits: u64) -> Option<i32> {
+pub(crate) fn sign_within(x: &Expr, max_bits: u64) -> Option<i32> {
     precisions(64, max_bits).find_map(|w| real(x, w)?.sign())
 }
 
@@ -86,7 +86,7 @@ fn precisions(least: u64, most: u64) -> impl Iterator<Item = u64> {
 }
 
 /// The largest whole number that is no more than x, for an x that isn't known to be whole.
-pub fn floor(x: &Expr) -> Result<BigInt, Error> {
+pub(crate) fn floor(x: &Expr) -> Result<BigInt, Error> {
     let size = [64, 512, 4096].into_iter().find_map(|w| real(x, w)?.top()).and_then(|top| top.max(0.into()).to_u64());
     let size = size.filter(|n| *n <= MAX_WHOLE_BITS).ok_or(Error::TooLarge)?;
     let found = precisions(64, limit(x)).find_map(|bits| {
@@ -99,7 +99,7 @@ pub fn floor(x: &Expr) -> Result<BigInt, Error> {
 }
 
 /// Compares two expressions to about 50 digits. `None` if that can't be settled.
-pub fn agree(a: &Expr, b: &Expr) -> Option<bool> {
+pub(crate) fn agree(a: &Expr, b: &Expr) -> Option<bool> {
     const MATCH: u64 = 166;
     for w in precisions(192, MAX_SIGN_BITS) {
         if let (Some(x), Some(y)) = (real(a, w), real(b, w))
@@ -122,7 +122,7 @@ pub fn agree(a: &Expr, b: &Expr) -> Option<bool> {
 }
 
 /// A value written in base ten.
-pub enum Decimal {
+pub(crate) enum Decimal {
     /// digits[0].digits[1..] × 10^exponent, truncated. If not `certain`, the last digit
     /// may be one out.
     Digits { negative: bool, digits: String, exponent: i64, certain: bool },
@@ -140,7 +140,7 @@ fn fraction(q: &Q, significant: usize) -> Decimal {
     Decimal::Digits { negative: q.is_negative(), digits, exponent, certain: true }
 }
 
-pub fn decimal(x: &Expr, significant: usize) -> Decimal {
+pub(crate) fn decimal(x: &Expr, significant: usize) -> Decimal {
     if let Expr::Num(q) = x
         && !q.is_zero()
     {

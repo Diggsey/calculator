@@ -96,7 +96,7 @@ fn fraction_of_pi(parts: &[Part], is_zero: IsZero) -> Option<Q> {
 
 /// The r for which acos(x) is exactly r·π, if there is one. Going through the tangent
 /// would give the same answer, but needs a larger field.
-pub fn acos_fraction(x: &Canon) -> Option<Q> {
+pub(crate) fn acos_fraction(x: &Canon) -> Option<Q> {
     find_fraction(Expr::call(Func::Acos, x.to_expr()), [x], |r| {
         let gap = || algebraic::resolve(x.add(&Canon::num_pi(r.clone()).cos()?.neg()));
         gap().is_ok_and(|g| algebraic::vanishes(&g))
@@ -104,13 +104,13 @@ pub fn acos_fraction(x: &Canon) -> Option<Q> {
 }
 
 /// atan(x) for any real x.
-pub fn atan(x: &Canon) -> Res<Canon> {
+pub(crate) fn atan(x: &Canon) -> Res<Canon> {
     atan_by(x, &waves::undo_tangent)
 }
 
 /// As `atan`, but without looking for a sum of waves that x is the tangent of. That search
 /// needs the angles of its own coefficients, and could otherwise go round in circles.
-pub fn atan_direct(x: &Canon) -> Res<Canon> {
+pub(crate) fn atan_direct(x: &Canon) -> Res<Canon> {
     atan_by(x, &|_| None)
 }
 
@@ -225,7 +225,7 @@ fn wave(parts: &[Part], d: i64) -> Res<(Canon, Canon)> {
 }
 
 /// The cosine of an angle that includes arctangents, without them.
-pub fn cosine(x: &Canon) -> Option<Canon> {
+pub(crate) fn cosine(x: &Canon) -> Option<Canon> {
     let (parts, d, rest) = split(x);
     if parts.is_empty() {
         return None;
@@ -238,7 +238,7 @@ pub fn cosine(x: &Canon) -> Option<Canon> {
 }
 
 /// Replaces sums of arctangents by the multiples of π that they come to.
-pub fn combine(x: &Canon, is_zero: IsZero) -> Option<Canon> {
+pub(crate) fn combine(x: &Canon, is_zero: IsZero) -> Option<Canon> {
     // Collect the arctangents that multiply the same other atoms.
     let mut groups: BTreeMap<Mono, Vec<(Mono, Canon, Q)>> = BTreeMap::new();
     for (m, q) in &x.0 {
@@ -276,7 +276,7 @@ pub fn combine(x: &Canon, is_zero: IsZero) -> Option<Canon> {
 }
 
 /// Ways to write the arctangents in x, with any multiple of π, as one function.
-pub fn single_calls(x: &Canon) -> Vec<Expr> {
+pub(crate) fn single_calls(x: &Canon) -> Vec<Expr> {
     let (parts, d, rest) = split(x);
     if parts.is_empty() {
         return vec![];

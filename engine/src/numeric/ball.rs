@@ -9,35 +9,35 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 #[derive(Clone, Debug)]
-pub struct Ball {
+pub(crate) struct Ball {
     pub mid: BigInt,
     pub rad: BigInt,
 }
 
 impl Ball {
-    pub fn new(mid: BigInt, rad: impl Into<BigInt>) -> Ball {
+    pub(crate) fn new(mid: BigInt, rad: impl Into<BigInt>) -> Ball {
         Ball { mid, rad: rad.into() }
     }
 
-    pub fn lo(&self) -> BigInt {
+    pub(crate) fn lo(&self) -> BigInt {
         &self.mid - &self.rad
     }
 
-    pub fn hi(&self) -> BigInt {
+    pub(crate) fn hi(&self) -> BigInt {
         &self.mid + &self.rad
     }
 
-    pub fn from_bounds(lo: BigInt, hi: BigInt) -> Ball {
+    pub(crate) fn from_bounds(lo: BigInt, hi: BigInt) -> Ball {
         let mid: BigInt = (&lo + &hi) >> 1;
         let rad = BigInt::max(&hi - &mid, &mid - &lo);
         Ball { mid, rad }
     }
 
-    pub fn add(&self, o: &Ball) -> Ball {
+    pub(crate) fn add(&self, o: &Ball) -> Ball {
         Ball::new(&self.mid + &o.mid, &self.rad + &o.rad)
     }
 
-    pub fn mul(&self, o: &Ball, p: u64) -> Ball {
+    pub(crate) fn mul(&self, o: &Ball, p: u64) -> Ball {
         let err = self.mid.abs() * &o.rad + o.mid.abs() * &self.rad + &self.rad * &o.rad;
         Ball::new((&self.mid * &o.mid) >> p, (err >> p) + 2)
     }
@@ -76,7 +76,7 @@ fn cached(name: &'static str, p: u64, make: fn(u64) -> Ball) -> Ball {
     Ball::new(b.mid >> (full - p), (b.rad >> (full - p)) + 2)
 }
 
-pub fn pi(p: u64) -> Ball {
+pub(super) fn pi(p: u64) -> Ball {
     cached("pi", p, |p| {
         // Machin: π = 16·atan(1/5) − 4·atan(1/239)
         let (a, b) = (inverse_series(5, true, p + 8), inverse_series(239, true, p + 8));
@@ -84,7 +84,7 @@ pub fn pi(p: u64) -> Ball {
     })
 }
 
-pub fn ln2(p: u64) -> Ball {
+pub(super) fn ln2(p: u64) -> Ball {
     cached("ln2", p, |p| {
         let a = inverse_series(3, false, p + 8);
         Ball::new((a.mid * 2) >> 8, 2)
@@ -111,7 +111,7 @@ fn taylor(x: &Ball, p: u64, step: u32, alternating: bool) -> Ball {
     Ball::new(sum.mid, sum.rad + term.rad * 2 + 2)
 }
 
-pub fn exp(x: &Ball, p: u64) -> Option<Ball> {
+pub(super) fn exp(x: &Ball, p: u64) -> Option<Ball> {
     let bits = x.mid.bits().saturating_sub(p);
     if bits > 21 {
         return None;
@@ -127,7 +127,7 @@ pub fn exp(x: &Ball, p: u64) -> Option<Ball> {
 }
 
 /// ln of the exact value `m`·2^-p, for positive `m`.
-pub fn ln_point(m: &BigInt, p: u64) -> Ball {
+pub(super) fn ln_point(m: &BigInt, p: u64) -> Ball {
     let w = p + 16;
     let shift = m.bits() as i64 - p as i64;
     // Scale into [1/2, 1), where |z| ≤ 1/3.
@@ -147,7 +147,7 @@ pub fn ln_point(m: &BigInt, p: u64) -> Ball {
     Ball::new(mid >> 16, (rad >> 16) + 2)
 }
 
-pub fn cos(x: &Ball, p: u64) -> Ball {
+pub(super) fn cos(x: &Ball, p: u64) -> Ball {
     let halvings = 6;
     let extra = 2 * halvings + 8 + x.mid.bits().saturating_sub(p);
     let w = p + extra;
@@ -166,13 +166,13 @@ pub fn cos(x: &Ball, p: u64) -> Ball {
     Ball::new(y.mid >> extra, (y.rad >> extra) + 2 + &x.rad)
 }
 
-pub fn sin(x: &Ball, p: u64) -> Ball {
+pub(super) fn sin(x: &Ball, p: u64) -> Ball {
     let quarter = pi(p);
     cos(&Ball::new(&x.mid - (quarter.mid >> 1), &x.rad + 3), p)
 }
 
 /// atan of the exact value `m`·2^-p, for sizes up to about 2.
-pub fn atan_point(m: &BigInt, p: u64) -> Ball {
+pub(super) fn atan_point(m: &BigInt, p: u64) -> Ball {
     let halvings = 8;
     let w = p + 32;
     let one = BigInt::one() << w;
@@ -195,7 +195,7 @@ pub fn atan_point(m: &BigInt, p: u64) -> Ball {
 }
 
 /// π/2
-pub fn quarter_turn(p: u64) -> Ball {
+pub(super) fn quarter_turn(p: u64) -> Ball {
     let b = pi(p + 1);
     Ball::new(b.mid >> 2, (b.rad >> 2) + 2)
 }

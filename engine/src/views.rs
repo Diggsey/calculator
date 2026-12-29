@@ -12,20 +12,32 @@ use num_traits::{One, Signed, Zero};
 /// A way of writing a number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Form {
+    /// The shortest of the exact forms, or a decimal if that is as short.
     Simplest,
+    /// One whole number over another.
     Fraction,
+    /// A whole number and a fraction, such as 2 1/2.
     MixedNumber,
+    /// With everything multiplied out.
     Expanded,
+    /// As a product of sums.
     Factored,
+    /// As a product without any sums in it.
     Product,
+    /// All over one denominator.
     SingleFraction,
+    /// Any other short way of writing it.
     Compact,
+    /// With the digits that repeat in brackets.
     RepeatingDecimal,
+    /// A whole number or a fraction as powers of primes.
     PrimeFactors,
+    /// To some number of digits.
     Decimal,
 }
 
 impl Form {
+    /// What to call this form.
     pub fn label(self) -> &'static str {
         match self {
             Form::Simplest => "simplest",
@@ -51,6 +63,7 @@ impl Form {
 /// How much of a number is shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Digits {
+    /// All of it.
     Exact,
     /// There are more digits than these.
     CutShort,
@@ -58,12 +71,16 @@ pub enum Digits {
     Unavailable,
 }
 
+/// An answer written in one form and one unit.
 #[derive(Clone, Debug, PartialEq)]
 pub struct View {
+    /// Which form this is.
     pub form: Form,
+    /// Whether this is all of the number.
     pub digits: Digits,
     /// The number with its unit, as it would be written.
     pub text: String,
+    /// Only the number.
     pub number: String,
     /// Empty for a plain number.
     pub unit: String,
@@ -86,6 +103,7 @@ impl View {
         View::new(form, number, Digits::Exact)
     }
 
+    /// What to call this form.
     pub fn label(&self) -> &'static str {
         self.form.label()
     }
@@ -125,7 +143,7 @@ fn is_angle(x: &Expr) -> bool {
 
 /// Every view of `value`, given its exact forms, in cycle order. The decimal comes last,
 /// unless it is short enough to be the simplest.
-pub fn list(value: &Canon, exact: &[(Form, Expr)], unit: &Unit, digits: usize) -> Vec<View> {
+pub(crate) fn list(value: &Canon, exact: &[(Form, Expr)], unit: &Unit, digits: usize) -> Vec<View> {
     let mut out: Vec<(View, bool)> = exact.iter().map(|(form, x)| (View::exact(*form, x.to_string()), is_angle(x))).collect();
     if let Some(q) = value.as_num() {
         let simplest = out[0].0.number.clone();

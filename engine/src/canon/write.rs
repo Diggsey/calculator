@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 const MAX_BASE_BITS: u64 = 256;
 
 impl Canon {
-    pub fn to_expr(&self) -> Expr {
+    pub(crate) fn to_expr(&self) -> Expr {
         let terms = self.0.iter().map(|(m, q)| {
             let (q, mut factors, m) = long_power(m, q);
             factors.push(Expr::Num(q));
@@ -27,7 +27,7 @@ impl Canon {
 
     /// The same value written as products: with only its common factor pulled out, and
     /// fully factored.
-    pub fn factored(&self) -> Vec<Expr> {
+    pub(crate) fn factored(&self) -> Vec<Expr> {
         if self.0.len() < 2 {
             return vec![];
         }

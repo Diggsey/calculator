@@ -11,7 +11,7 @@ use num_integer::Integer;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 
 #[derive(Clone, Debug)]
-pub enum Real {
+pub(crate) enum Real {
     Near {
         ball: Ball,
         exp: BigInt,
@@ -41,11 +41,11 @@ fn shift(x: &BigInt, by: i64) -> BigInt {
 /// Every operation takes `w`, the number of significant bits to keep. `None` means the
 /// interval is too wide to continue, so a larger `w` is needed.
 impl Real {
-    pub fn int(n: i64) -> Real {
+    pub(crate) fn int(n: i64) -> Real {
         near(n.into(), BigInt::zero(), BigInt::zero())
     }
 
-    pub fn rational(q: &Q, w: u64) -> Real {
+    pub(crate) fn rational(q: &Q, w: u64) -> Real {
         let up = w + q.denom().bits();
         let exact = q.is_integer();
         let mid = if exact { q.numer().clone() } else { (q.numer() << up).div_floor(q.denom()) };
@@ -53,7 +53,7 @@ impl Real {
     }
 
     /// A ball in units of 2^-p.
-    pub fn fixed(ball: Ball, p: u64) -> Real {
+    pub(crate) fn fixed(ball: Ball, p: u64) -> Real {
         Near { ball, exp: -BigInt::from(p) }
     }
 
@@ -72,7 +72,7 @@ impl Real {
     }
 
     /// 1 or -1 if the sign is certain, 0 if this is exactly zero.
-    pub fn sign(&self) -> Option<i32> {
+    pub(crate) fn sign(&self) -> Option<i32> {
         match self {
             Far { negative, .. } => Some(if *negative { -1 } else { 1 }),
             Near { ball, .. } => match () {
@@ -85,14 +85,14 @@ impl Real {
     }
 
     /// The least n for which |self| < 2^n is known, for `Near` values.
-    pub fn top(&self) -> Option<BigInt> {
+    pub(crate) fn top(&self) -> Option<BigInt> {
         match self {
             Near { ball, exp } => Some(exp + (ball.mid.abs() + &ball.rad).bits()),
             Far { .. } => None,
         }
     }
 
-    pub fn neg(self) -> Real {
+    pub(crate) fn neg(self) -> Real {
         match self {
             Near { ball, exp } => near(-ball.mid, ball.rad, exp),
             Far { negative, log } => Far { negative: !negative, log },
@@ -104,7 +104,7 @@ impl Real {
     }
 
     /// In units of 2^-p, or `None` if that would be enormous.
-    pub fn to_fixed(&self, p: u64) -> Option<Ball> {
+    pub(crate) fn to_fixed(&self, p: u64) -> Option<Ball> {
         let tiny = || Ball { mid: BigInt::zero(), rad: BigInt::one() };
         match self {
             Far { log, .. } => (log.sign()? < 0).then(tiny),
@@ -123,7 +123,7 @@ impl Real {
         }
     }
 
-    pub fn mul(&self, o: &Real, w: u64) -> Option<Real> {
+    pub(crate) fn mul(&self, o: &Real, w: u64) -> Option<Real> {
         if let (Near { ball: a, exp: e }, Near { ball: b, exp: f }) = (self, o) {
             let rad = a.mid.abs() * &b.rad + b.mid.abs() * &a.rad + &a.rad * &b.rad;
             return Some(near(&a.mid * &b.mid, rad, e + f).trim(w));
@@ -136,7 +136,7 @@ impl Real {
         Some(log.exp(w)?.with_sign(s != t))
     }
 
-    pub fn add(&self, o: &Real, w: u64) -> Option<Real> {
+    pub(crate) fn add(&self, o: &Real, w: u64) -> Option<Real> {
         if self.sign() == Some(0) {
             return Some(o.clone());
         }
@@ -189,7 +189,7 @@ impl Real {
         big.mul(&Real::int(1).add(&share, w)?, w)
     }
 
-    pub fn inv(&self, w: u64) -> Option<Real> {
+    pub(crate) fn inv(&self, w: u64) -> Option<Real> {
         if self.sign()? == 0 {
             return None;
         }
@@ -204,7 +204,7 @@ impl Real {
         }
     }
 
-    pub fn powi(&self, mut n: u64, w: u64) -> Option<Real> {
+    pub(crate) fn powi(&self, mut n: u64, w: u64) -> Option<Real> {
         let (mut out, mut base) = (Real::int(1), self.clone());
         while n > 0 {
             if n & 1 == 1 {
@@ -218,7 +218,7 @@ impl Real {
         Some(out)
     }
 
-    pub fn root(&self, k: u32, w: u64) -> Option<Real> {
+    pub(crate) fn root(&self, k: u32, w: u64) -> Option<Real> {
         let (ball, exp) = match self {
             Far { negative, log } => {
                 if *negative && k.is_multiple_of(2) {
@@ -249,7 +249,7 @@ impl Real {
         Some(Near { ball, exp: (exp - up).div_floor(&k.into()) }.trim(w))
     }
 
-    pub fn exp(&self, w: u64) -> Option<Real> {
+    pub(crate) fn exp(&self, w: u64) -> Option<Real> {
         let far = || Far { negative: false, log: Box::new(self.clone()) };
         let Some(top) = self.top() else { return Some(far()) };
         if top > MAX_LOG_BITS.into() {
@@ -271,7 +271,7 @@ impl Real {
     }
 
     /// ln|self|
-    pub fn log_size(&self, w: u64) -> Option<Real> {
+    pub(crate) fn log_size(&self, w: u64) -> Option<Real> {
         match self {
             Far { log, .. } => Some((**log).clone()),
             Near { ball, exp } => {
@@ -291,19 +291,19 @@ impl Real {
         }
     }
 
-    pub fn ln(&self, w: u64) -> Option<Real> {
+    pub(crate) fn ln(&self, w: u64) -> Option<Real> {
         if self.sign()? <= 0 { None } else { self.log_size(w) }
     }
 
-    pub fn cos(&self, w: u64) -> Option<Real> {
+    pub(crate) fn cos(&self, w: u64) -> Option<Real> {
         self.wave(w, ball::cos)
     }
 
-    pub fn sin(&self, w: u64) -> Option<Real> {
+    pub(crate) fn sin(&self, w: u64) -> Option<Real> {
         self.wave(w, ball::sin)
     }
 
-    pub fn atan(&self, w: u64) -> Option<Real> {
+    pub(crate) fn atan(&self, w: u64) -> Option<Real> {
         let large = match self {
             Far { log, .. } => log.sign()? > 0,
             Near { .. } => self.top()? > BigInt::one(),
@@ -327,12 +327,12 @@ impl Real {
     }
 
     /// (e^x ± e^−x)/2
-    pub fn hyperbolic(&self, sign: i64, w: u64) -> Option<Real> {
+    pub(crate) fn hyperbolic(&self, sign: i64, w: u64) -> Option<Real> {
         let back = self.clone().neg().exp(w)?.mul(&Real::int(sign), w)?;
         self.exp(w)?.add(&back, w)?.mul(&Real::rational(&Q::new(1.into(), 2.into()), w), w)
     }
 
-    pub fn asin(&self, w: u64) -> Option<Real> {
+    pub(crate) fn asin(&self, w: u64) -> Option<Real> {
         // asin(x) = 2·atan(x/(1 + √(1 − x²)))
         let below = Real::int(1).add(&self.mul(self, w)?.neg(), w)?.root(2, w)?;
         let half = self.mul(&Real::int(1).add(&below, w)?.inv(w)?, w)?.atan(w)?;

@@ -57,7 +57,7 @@ fn split(x: &Canon, atom: &Atom) -> Option<(Canon, Canon)> {
 }
 
 /// The k-th root of a positive sum, for prime k, if it can be written with less nesting.
-pub fn denest(x: &Canon, k: i64) -> Res<Option<Canon>> {
+pub(crate) fn denest(x: &Canon, k: i64) -> Res<Option<Canon>> {
     if x.0.len() > 24 {
         return Ok(None);
     }
@@ -130,7 +130,7 @@ fn odd_root(x: &Canon, a: &Canon, br: &Canon, k: i64) -> Res<Option<Canon>> {
 }
 
 /// For u + v = t and uv = n, gives u^k + v^k and (u^k − v^k)/(u − v).
-pub fn powers(t: &Canon, n: &Canon, k: i64) -> Res<(Canon, Canon)> {
+pub(crate) fn powers(t: &Canon, n: &Canon, k: i64) -> Res<(Canon, Canon)> {
     let step = |x: &Canon, before: &Canon| -> Res<Canon> { Ok(t.mul(x)?.sub(&n.mul(before)?)) };
     let (mut s0, mut s1) = (Canon::num(int(2)), t.clone());
     let (mut d0, mut d1) = (Canon::default(), Canon::one());
@@ -147,7 +147,7 @@ fn sum_roots(m: &Mono) -> usize {
 
 /// Puts roots of the same order under one root where that makes the inside simpler:
 /// √(2 + √2)·√(2 − √2) = √2.
-pub fn join_roots(x: &Canon) -> Res<Canon> {
+pub(crate) fn join_roots(x: &Canon) -> Res<Canon> {
     let mut out = Canon::default();
     for (m, q) in &x.0 {
         let sums: Vec<(&Atom, &Canon, &Q)> = m
@@ -181,7 +181,7 @@ pub fn join_roots(x: &Canon) -> Res<Canon> {
 
 /// Adds two square roots of sums where that leaves only one, for display:
 /// √(11 + 2√29) + √(11 − 2√29) = √(22 + 2√5).
-pub fn add_roots(x: &Canon) -> Option<Canon> {
+pub(crate) fn add_roots(x: &Canon) -> Option<Canon> {
     let half = |m: &Mono| {
         let (a, _) = m.iter().find(|(a, e)| matches!(a, Atom::Sum(_)) && **e == ratio(1, 2))?;
         let Atom::Sum(s) = a else { return None };
