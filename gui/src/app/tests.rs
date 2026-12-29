@@ -67,10 +67,6 @@ impl Screen {
         self.settle();
     }
 
-    fn press_without_waiting(&mut self, key: Key) {
-        self.frame(vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
-    }
-
     fn enter(&mut self, text: &str) {
         self.write(text);
         self.press(Modifiers::NONE, Key::Enter);
@@ -823,17 +819,16 @@ fn the_fonts_have_every_symbol() {
 #[test]
 fn stopping_a_slow_calculation() {
     let mut s = Screen::new(&["x = 2"]);
-    // Everything that is waiting goes as well when it is cleared.
-    let slow = "+cos(pi/997)*sqrt(1.01+pi)".repeat(40);
-    s.write(&format!("0{slow}"));
-    s.press_without_waiting(Key::Enter);
+    // Without drawing in between, so that even a quick answer can't be received first.
+    s.app.enter("sqrt(2)".into());
     s.app.worker.stop();
     s.settle();
     assert_eq!((s.last(), s.app.values.lines().count()), ("stopped", 2));
     s.enter("x + 1");
     assert_eq!(s.last(), "3");
-    s.write(&format!("0{slow}"));
-    s.press_without_waiting(Key::Enter);
+    // Everything that is waiting goes as well when it is cleared.
+    s.app.enter("sqrt(2)".into());
+    s.app.enter("sqrt(3)".into());
     s.app.clear(true);
     s.settle();
     assert!(s.app.entries.is_empty());
