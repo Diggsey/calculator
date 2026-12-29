@@ -93,3 +93,8 @@ The window, in `gui/src`:
 
 Some mixtures of roots, powers and the like are exactly zero but can't be recognised as such.
 Dividing by one reports "can't determine" instead of guessing.
+
+## Licence
+
+Under either the [MIT licence](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE), as you
+prefer. Anything you contribute is licensed in the same way, unless you say otherwise.
