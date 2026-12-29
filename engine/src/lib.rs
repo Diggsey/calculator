@@ -14,6 +14,7 @@ mod forms;
 pub mod functions;
 mod hyperbolic;
 mod logs;
+mod math;
 mod numeric;
 mod parse;
 mod quantity;
@@ -30,6 +31,7 @@ use std::fmt;
 use std::sync::OnceLock;
 use units::Unit;
 use views::Forms;
+pub use math::Math;
 pub use parse::{Vars, reserved};
 pub use quantity::Quantity;
 pub use session::Session;
@@ -128,14 +130,15 @@ impl Answer {
         let mut out: Vec<View> = forms.exact.iter().map(|(label, x)| View::new(label, x.to_string())).collect();
         if let Some(q) = forms.value.as_num() {
             let simplest = out[0].number.clone();
-            out.extend(views::rational(&q).into_iter().filter(|v| v.number != simplest));
+            // The others can't all be typed in, but this can.
+            let fraction = |v: View| View { input: q.to_string(), ..v };
+            out.extend(views::rational(&q).into_iter().filter(|v| v.number != simplest).map(fraction));
         }
         let decimal = views::decimal(&forms.value, digits);
         if !out.iter().any(|v| v.number == decimal) {
             out.push(View::new("decimal", decimal));
         }
-        let name = self.units[unit].0.to_string();
-        Ok(out.into_iter().map(|v| v.with_unit(&name)).collect())
+        Ok(out.into_iter().map(|v| v.with_unit(&self.units[unit].0)).collect())
     }
 
     /// The value as shown in one of `units`, for use in later calculations.

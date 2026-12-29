@@ -18,31 +18,55 @@ pub struct View {
     pub number: String,
     /// Empty for a plain number.
     pub unit: String,
+    /// What to type to get this back. It is the same value, unless `text` was cut short,
+    /// when it is just the digits shown. Empty if there is nothing that would do.
+    pub input: String,
 }
 
 impl View {
     pub(crate) fn new(label: &'static str, number: String) -> View {
-        View { label, text: number.clone(), number, unit: String::new() }
+        // Explanations of why there is no decimal have words in them.
+        let explained = label == "decimal" && number.contains(' ') && !number.starts_with('≈');
+        let input = if explained { String::new() } else { number.replace("≈ ", "").replace('…', "") };
+        View { label, text: number.clone(), number, unit: String::new(), input }
     }
 
-    pub(crate) fn with_unit(mut self, unit: &str) -> View {
-        if !unit.is_empty() {
-            let exact = !["decimal", "mixed number", "repeating decimal"].contains(&self.label);
-            // A unit binds to the number before it, so 1/2 m would be 1/(2 m).
-            // And % binds more tightly than powers and roots.
-            let loose = unit.starts_with('%') && self.number.contains(['^', '√']);
-            let split = exact && splits(&self.number);
-            // In 2π °C it is only the π that has the unit, and a reading can't be doubled.
-            let reading = Unit::named(unit).is_some_and(|u| u.reading().is_some());
-            let simple = self.number.chars().all(|c| c.is_ascii_digit() || "-.…≈ ".contains(c));
-            let product = reading && !simple && (exact || self.number.contains('×'));
-            let number = if split || loose || product { format!("({})", self.number) } else { self.number.clone() };
-            let space = if unit.starts_with(['°', '%']) && !unit.starts_with("°C") && !unit.starts_with("°F") { "" } else { " " };
-            self.text = format!("{number}{space}{unit}");
-            self.unit = unit.into();
+    /// Whether `input` is exactly this value and not only the digits shown.
+    pub fn is_exact(&self) -> bool {
+        !self.input.is_empty() && !self.number.contains(['…', '≈'])
+    }
+
+    pub(crate) fn with_unit(mut self, unit: &Unit) -> View {
+        if unit.is_none() {
+            return self;
         }
+        let name = unit.to_string();
+        let exact = !["decimal", "mixed number", "repeating decimal"].contains(&self.label);
+        self.text = join(&self.number, unit, &name, exact);
+        if !self.input.is_empty() {
+            // asin(x) /s would be an angle divided by a time, so in radians per second.
+            let angle = ["asin(", "acos(", "atan("].iter().any(|f| self.input.contains(f));
+            let written = if angle && name.starts_with('/') { unit.without_division() } else { name.clone() };
+            self.input = join(&self.input, unit, &written, true);
+        }
+        self.unit = name;
         self
     }
+}
+
+/// A number and a unit, with the brackets needed for all of the number to be in that unit.
+/// `written` is how to write the unit, and `exact` is whether this has to be read back.
+fn join(number: &str, unit: &Unit, written: &str, exact: bool) -> String {
+    // A unit binds to the number before it, so 1/2 m would be 1/(2 m).
+    // And % binds more tightly than powers and roots.
+    let loose = written.starts_with('%') && number.contains(['^', '√']);
+    let split = exact && splits(number);
+    // In 2π °C it is only the π that has the unit, and a reading can't be doubled.
+    let simple = number.chars().all(|c| c.is_ascii_digit() || "-.…≈ ".contains(c));
+    let product = unit.reading().is_some() && !simple && (exact || number.contains('×'));
+    let number = if split || loose || product { format!("({number})") } else { number.into() };
+    let attached = written.starts_with(['°', '%']) && !written.starts_with("°C") && !written.starts_with("°F");
+    format!("{number}{}{written}", if attached { "" } else { " " })
 }
 
 /// Whether there is a sum or a division outside any brackets.

@@ -477,27 +477,25 @@ fn acidity() {
     );
 }
 
-/// Every exact form in every unit means the same thing when typed back in.
+/// What every form in every unit gives to type back in means the same thing.
 #[test]
 fn everything_shown_can_be_read_back() {
     let none = Vars::new();
     for start in [
         "sqrt(2)/3 to %", "2^(1/4) to %", "3 semitone to frequency_ratio", "asin(1/3) to deg", "asin(1/3)", "acos(1/3)^2", "asin(1/3) / (1 s) to Hz",
-        "asin(1/3) m", "-1/3 m", "(1 - sqrt(2)) °C",
+        "asin(1/3) m", "atan(2) / (3 kg s) to /(kg s)", "-1/3 m", "7/6", "1/3 to %", "1/7e9 rad", "(1/7e9) °C", "1e30/7", "-60 mph to km/h", "(1 - sqrt(2)) °C",
         "2 W to dBm", "(2 pi) °C", "(-sqrt(2)) °C", "(1/3e9) °C", "(-7/3) °F", "(1/3) pH", "2^(1/3) km/h", "3 dB to power_ratio", "20 dB/decade", "5 Hz", "7 MB/s",
     ] {
         let answer = evaluate(start, &none).unwrap_or_else(|e| panic!("{start}: {e}"));
         let unit = answer.units().next().unwrap().to_string();
         for i in 0..answer.units().len() {
             for view in answer.views_in(i, 12).unwrap() {
-                if ["decimal", "mixed number", "repeating decimal"].contains(&view.label) {
+                if !view.is_exact() {
+                    // Still something that can be typed, just not all of it.
+                    evaluate(&view.input, &none).unwrap_or_else(|e| panic!("{start}: {}: {e}", view.input));
                     continue;
                 }
-                // A typed `asin(x) /s` is an angle divided by a time, so it is in rad/s.
-                if view.unit.starts_with('/') && view.number.contains("asin") {
-                    continue;
-                }
-                let text = if unit.is_empty() { view.text } else { format!("{} to {unit}", view.text) };
+                let text = if unit.is_empty() { view.input } else { format!("{} to {unit}", view.input) };
                 let again = evaluate(&text, &none).unwrap_or_else(|e| panic!("{start}: {text}: {e}"));
                 let decimal = |a: &engine::Answer| a.views(30).pop().unwrap().text;
                 assert_eq!(decimal(&again), decimal(&answer), "{start}: {text}");

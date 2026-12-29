@@ -4,6 +4,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod typeset;
 mod worker;
 
 use app::App;
@@ -31,7 +32,7 @@ fn icon() -> IconData {
 /// Any arguments are expressions to start with.
 fn main() -> eframe::Result {
     let viewport =
-        ViewportBuilder::default().with_inner_size([520.0, 720.0]).with_min_inner_size([360.0, 420.0]).with_icon(icon());
+        ViewportBuilder::default().with_inner_size([540.0, 820.0]).with_min_inner_size([360.0, 420.0]).with_icon(icon());
     let options = eframe::NativeOptions { viewport, ..Default::default() };
     let start: Vec<String> = std::env::args().skip(1).collect();
     eframe::run_native("Calculator", options, Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx, App::load(cc.storage), start)))))

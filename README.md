@@ -20,6 +20,8 @@ the functions and units under Reference. It keeps its history and stored values 
 - `engine/src/units.rs` lists the units and prefixes, and picks which to show.
 - `engine/src/session.rs` is what a frontend remembers between calculations: stored values
   and which form and unit of the answer is shown. `cli` and `gui` are both built on it.
+- `engine/src/math.rs` reads a calculation or an answer as a layout of fractions, powers and
+  roots, for a frontend to draw. `gui/src/typeset.rs` draws it.
 - `gui/src/worker.rs` runs calculations off the thread that draws the window.
 - `engine/src/functions.rs` lists every function and constant, for the parser and for
   frontends to build help or buttons from.

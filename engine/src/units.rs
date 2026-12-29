@@ -645,6 +645,15 @@ impl Unit {
         if self.is_reasonable() { Ok(self) } else { Err(Error::TooLarge) }
     }
 
+    /// Written with negative powers, such as s^-1, rather than starting with a division.
+    pub(crate) fn without_division(&self) -> String {
+        let parts = self.0.iter().map(|(s, e)| match e.is_one() {
+            true => s.text(),
+            false => format!("{}^({e})", s.text()),
+        });
+        parts.collect::<Vec<_>>().join("·")
+    }
+
     /// Whether its powers are small enough to work with.
     pub(crate) fn is_reasonable(&self) -> bool {
         self.0.iter().all(|(_, e)| e.numer().abs() <= MAX_POWER.into() && *e.denom() <= MAX_POWER.into())

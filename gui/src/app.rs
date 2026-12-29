@@ -1,5 +1,6 @@
 //! The window: past calculations, the answer and its other forms, and somewhere to type.
 
+use crate::typeset::{self, Style};
 use crate::worker::{Reply, Request, Worker};
 use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::text_edit::TextEditState;
@@ -9,8 +10,9 @@ use eframe::egui::{
 };
 use engine::functions::{CONSTANTS, FUNCTIONS};
 use engine::units::UNITS;
-use engine::{DEFAULT_DIGITS, Session};
+use engine::{DEFAULT_DIGITS, Math, Session, View};
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 
 /// Something in the reference panel: what it is called, what it does, and what it types.
 type Item = (&'static str, &'static str, String);
@@ -21,6 +23,80 @@ struct Entry {
     input: String,
     /// `None` until it has been worked out.
     result: Option<Result<String, String>>,
+    /// What to type to get the result back, and its decimal. Empty if there is nothing.
+    #[serde(default)]
+    exact: String,
+    #[serde(default)]
+    decimal: String,
+}
+
+impl Entry {
+    fn new(input: String) -> Entry {
+        Entry { input, result: None, exact: String::new(), decimal: String::new() }
+    }
+
+    /// The exact result, as something to type.
+    fn copy(&self) -> Option<String> {
+        // History from before this was kept has only what was shown.
+        let shown = self.result.as_ref().and_then(|r| r.as_ref().ok()).filter(|t| !t.contains(['…', '≈']));
+        Some(&self.exact).filter(|x| !x.is_empty()).or(shown).cloned()
+    }
+
+    /// Takes on what the session is showing.
+    fn show(&mut self, session: &Session) {
+        let Some(view) = session.shown() else { return };
+        self.result = Some(Ok(view.text.clone()));
+        // The form shown, or the simplest if that one has been cut short.
+        let exact = Some(view).filter(|v| v.is_exact()).or(session.views().iter().find(|v| v.is_exact()));
+        self.exact = exact.map_or(String::new(), |v| v.input.clone());
+        self.decimal = decimal(session.views()).unwrap_or_default();
+    }
+}
+
+/// The digits of an answer, to type in. A whole number has no other form for them.
+fn decimal(views: &[View]) -> Option<String> {
+    let view = views.iter().find(|v| v.label == "decimal").or(views.first().filter(|v| is_decimal(&v.number)))?;
+    Some(view.input.clone()).filter(|x| !x.is_empty())
+}
+
+fn is_decimal(number: &str) -> bool {
+    number.chars().all(|c| c.is_ascii_digit() || "-.".contains(c))
+}
+
+/// Everything here can be typed or pasted back into the calculator.
+fn entry_menu(ui: &mut Ui, entry: &Entry) -> Option<Action> {
+    let mut action = None;
+    let decimal = Some(&entry.decimal).filter(|x| !x.is_empty());
+    if let Some(exact) = entry.copy() {
+        if ui.button("Copy result").clicked() {
+            action = Some(Action::Copy(exact.clone()));
+        }
+        if let Some(decimal) = decimal.filter(|d| **d != exact)
+            && ui.button("Copy as a decimal").clicked()
+        {
+            action = Some(Action::Copy(decimal.clone()));
+        }
+        if ui.button("Use in the next calculation").clicked() {
+            action = Some(Action::Insert(exact));
+        }
+        ui.separator();
+    }
+    if ui.button("Copy calculation").clicked() {
+        action = Some(Action::Copy(entry.input.clone()));
+    }
+    if ui.button("Edit calculation").clicked() {
+        action = Some(Action::Edit(entry.input.clone()));
+    }
+    action
+}
+
+/// What was chosen from the menu of a calculation or an answer.
+enum Action {
+    Copy(String),
+    /// Puts it in the input, with whatever is there already.
+    Insert(String),
+    /// Puts it in place of the input.
+    Edit(String),
 }
 
 /// What is kept while the window is closed.
@@ -58,6 +134,8 @@ pub struct App {
     keypad: bool,
     reference: bool,
     search: String,
+    /// What was copied, and when.
+    copied: Option<(String, f64)>,
 }
 
 /// Each key's label and what it types. `|` is where the cursor goes, if not at the end.
@@ -109,6 +187,7 @@ impl App {
             keypad: !saved.hide_keypad,
             reference: saved.reference,
             search: String::new(),
+            copied: None,
         };
         if !saved.values.is_empty() {
             app.send(Request::Restore(saved.values));
@@ -142,7 +221,7 @@ impl App {
         }
         self.worker.send(Request::Enter(text.clone()));
         self.waiting += 1;
-        self.entries.push(Entry { input: text, result: None });
+        self.entries.push(Entry::new(text));
         let extra = self.entries.len().saturating_sub(MAX_ENTRIES);
         self.entries.drain(..extra);
         self.recalled = None;
@@ -160,10 +239,9 @@ impl App {
                 self.entries.iter_mut().rfind(|e| e.result.is_some())
             };
             if let Some(entry) = entry {
-                match (&error, self.session.shown()) {
-                    (Some(e), _) if entered => entry.result = Some(Err(e.clone())),
-                    (_, Some(view)) => entry.result = Some(Ok(view.text.clone())),
-                    _ => {}
+                match &error {
+                    Some(e) if entered => entry.result = Some(Err(e.clone())),
+                    _ => entry.show(&self.session),
                 }
             }
             self.problem = error.filter(|_| !entered);
@@ -204,6 +282,23 @@ impl App {
         state.cursor.set_char_range(Some(CCursorRange::one(cursor)));
         state.store(ctx, input_id());
         ctx.memory_mut(|m| m.request_focus(input_id()));
+    }
+
+    /// Types a value, in brackets if it would otherwise mix with what is around it.
+    fn insert_value(&mut self, ctx: &Context, value: &str) {
+        let whole = self.input.trim().is_empty() || value.chars().all(|c| c.is_ascii_digit() || c == '.');
+        self.insert(ctx, &if whole { value.to_string() } else { format!("({value})") });
+    }
+
+    fn act(&mut self, ctx: &Context, action: Action) {
+        match action {
+            Action::Copy(text) => {
+                self.copied = Some((text.clone(), ctx.input(|i| i.time)));
+                ctx.copy_text(text);
+            }
+            Action::Insert(text) => self.insert_value(ctx, &text),
+            Action::Edit(text) => self.replace(ctx, text),
+        }
     }
 
     fn delete(&mut self, ctx: &Context) {
@@ -313,6 +408,12 @@ impl App {
                 if self.waiting > 0 {
                     ui.spinner();
                 }
+                let now = ui.input(|i| i.time);
+                self.copied.take_if(|(_, at)| now - *at > 2.0);
+                if let Some((text, at)) = &self.copied {
+                    ui.add(Label::new(RichText::new(format!("Copied {text}")).small().weak()).truncate());
+                    ui.ctx().request_repaint_after(Duration::from_secs_f64((at + 2.1 - now).max(0.0)));
+                }
             });
         });
         ui.add_space(4.0);
@@ -325,15 +426,19 @@ impl App {
             });
             return;
         }
-        let mut reuse = None;
+        let mut action = None;
         ScrollArea::vertical().auto_shrink(false).stick_to_bottom(true).show(ui, |ui| {
             let last = self.entries.len() - 1;
             for (i, entry) in self.entries.iter().enumerate() {
-                let input = Button::new(mono(&entry.input, 13.0).weak()).frame(false).wrap();
-                if ui.add(input).on_hover_text("Edit this").clicked() {
-                    reuse = Some(entry.input.clone());
+                let (weak, strong) = (ui.visuals().weak_text_color(), ui.visuals().strong_text_color());
+                let style = |size, color| Style { size, color, selected: false, one_line: false };
+                let input = typeset::show(ui, &Math::read(&entry.input), &entry.input, style(14.0, weak));
+                let menu = |ui: &mut Ui| entry_menu(ui, entry);
+                input.context_menu(|ui| action = menu(ui).or(action.take()));
+                if input.on_hover_text("Click to edit, right-click for more").clicked() {
+                    action = Some(Action::Edit(entry.input.clone()));
                 }
-                let size = if i == last { 22.0 } else { 16.0 };
+                let size = if i == last { 23.0 } else { 17.0 };
                 match &entry.result {
                     None => {
                         ui.weak("Working…");
@@ -342,9 +447,10 @@ impl App {
                         ui.add(Label::new(RichText::new(e).color(ui.visuals().error_fg_color)).wrap());
                     }
                     Some(Ok(text)) => {
-                        let result = Button::new(mono(text, size).strong()).frame(false).wrap();
-                        if ui.add(result).on_hover_text("Copy").clicked() {
-                            ui.ctx().copy_text(text.clone());
+                        let result = typeset::show(ui, &Math::read(text), text, style(size, strong));
+                        result.context_menu(|ui| action = menu(ui).or(action.take()));
+                        if result.on_hover_text("Click to copy, right-click for more").clicked() {
+                            action = entry.copy().map(Action::Copy);
                         }
                     }
                 }
@@ -353,14 +459,14 @@ impl App {
                 }
             }
         });
-        if let Some(text) = reuse {
-            self.replace(&ui.ctx().clone(), text);
+        if let Some(action) = action {
+            self.act(&ui.ctx().clone(), action);
         }
     }
 
     /// Ways to change how the answer is shown.
     fn choices(&mut self, ui: &mut Ui) {
-        let mut request = None;
+        let (mut request, mut action) = (None, None);
         ui.horizontal(|ui| {
             let units = self.session.units();
             if units.len() > 1 {
@@ -378,7 +484,7 @@ impl App {
                 request = Some(Request::MoreDigits);
             }
         });
-        ScrollArea::vertical().id_salt("forms").max_height(130.0).auto_shrink([false, true]).show(ui, |ui| {
+        ScrollArea::vertical().id_salt("forms").max_height(190.0).auto_shrink([false, true]).show(ui, |ui| {
             for (i, view) in self.session.views().iter().enumerate() {
                 ui.horizontal(|ui| {
                     let left = Layout::left_to_right(Align::Center);
@@ -386,8 +492,17 @@ impl App {
                         ui.set_min_width(105.0);
                         ui.label(RichText::new(view.label).small().weak());
                     });
-                    let text = Button::selectable(i == self.session.form(), mono(&view.text, 13.0)).truncate();
-                    if ui.add(text).clicked() {
+                    let hint = match view.is_exact() {
+                        true => "Copy, to paste into a calculation",
+                        false => "Copy the digits shown, to paste into a calculation",
+                    };
+                    let copy = ui.add_enabled(!view.input.is_empty(), Button::new(RichText::new("Copy").small()));
+                    if copy.on_hover_text(hint).clicked() {
+                        action = Some(Action::Copy(view.input.clone()));
+                    }
+                    let color = ui.visuals().text_color();
+                    let style = Style { size: 14.0, color, selected: i == self.session.form(), one_line: true };
+                    if typeset::show(ui, &Math::read(&view.text), &view.text, style).clicked() {
                         request = Some(Request::Form(i));
                     }
                 });
@@ -395,6 +510,9 @@ impl App {
         });
         if let Some(request) = request {
             self.send(request);
+        }
+        if let Some(action) = action {
+            self.act(&ui.ctx().clone(), action);
         }
     }
 
@@ -409,7 +527,15 @@ impl App {
         }
         let preview = self.preview.as_deref().filter(|_| !self.input.trim().is_empty());
         let preview = preview.map_or(String::new(), |p| format!("= {p}"));
-        ui.add(Label::new(mono(preview, 13.0).weak()).truncate());
+        // Always as tall as a fraction, so that the input doesn't move while typing.
+        ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 34.0), Layout::left_to_right(Align::Center), |ui| {
+            ui.set_min_height(34.0);
+            if let Some(result) = preview.strip_prefix("= ") {
+                let math = Math::Row(vec![Math::Text("= ".into()), Math::read(result)]);
+                let color = ui.visuals().weak_text_color();
+                typeset::show(ui, &math, &preview, Style { size: 14.0, color, selected: false, one_line: true });
+            }
+        });
         let edit = TextEdit::singleline(&mut self.input)
             .id(input_id())
             .font(FontId::monospace(18.0))
@@ -658,6 +784,69 @@ mod tests {
     }
 
     #[test]
+    fn what_is_copied_can_be_typed_back() {
+        let mut s = Screen::new(&["60 mph to km/h"]);
+        let entry = |s: &Screen| s.app.entries[0].clone();
+        assert_eq!(entry(&s).copy().as_deref(), Some("(301752/3125) km/h"));
+        assert_eq!(entry(&s).decimal, "96.56064 km/h");
+        // A mixed number is copied as something that can be read.
+        s.press(Modifiers::NONE, Key::Tab);
+        assert_eq!((s.last(), entry(&s).copy().as_deref()), ("96 1752/3125 km/h", Some("(301752/3125) km/h")));
+
+        let mut s = Screen::new(&["1/3 + sqrt(2)"]);
+        s.press(Modifiers::SHIFT, Key::Tab);
+        assert_eq!(s.last(), "1.74754689570…");
+        assert_eq!((entry(&s).copy().as_deref(), entry(&s).decimal.as_str()), (Some("1/3 + √2"), "1.74754689570"));
+
+        let s = Screen::new(&["2^10"]);
+        assert_eq!((entry(&s).copy().as_deref(), entry(&s).decimal.as_str()), (Some("1024"), "1024"));
+        let s = Screen::new(&["1/0"]);
+        assert_eq!((entry(&s).copy(), entry(&s).decimal.as_str()), (None, ""));
+    }
+
+    #[test]
+    fn using_a_result_again() {
+        let mut s = Screen::new(&["1/2 + sqrt(2)"]);
+        let ctx = s.ctx.clone();
+        let exact = s.app.entries[0].copy().unwrap();
+        s.app.act(&ctx, Action::Insert(exact.clone()));
+        s.settle();
+        assert_eq!(s.app.input, "1/2 + √2");
+        s.press(Modifiers::NONE, Key::Escape);
+        s.write("2 * ");
+        s.app.act(&ctx, Action::Insert(exact));
+        s.settle();
+        assert_eq!(s.app.input, "2 * (1/2 + √2)");
+        s.press(Modifiers::NONE, Key::Enter);
+        assert_eq!(s.last(), "1 + 2√2");
+        s.app.act(&ctx, Action::Copy("7".into()));
+        s.settle();
+        assert_eq!(s.app.copied.as_ref().unwrap().0, "7");
+    }
+
+    #[test]
+    fn layouts_take_sensible_room() {
+        let s = Screen::new(&[]);
+        let measure = |text: &str| {
+            let mut out = None;
+            let input = RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), Vec2::splat(500.0))), ..Default::default() };
+            let mut output = s.ctx.run_ui(input, |ui| out = Some(typeset::size(ui, &Math::read(text), 20.0)));
+            output.textures_delta.clear();
+            out.unwrap()
+        };
+        let one = measure("1");
+        let (fraction, power, root) = (measure("1/2"), measure("1^2"), measure("√1"));
+        assert!(fraction.top() < one.top() && fraction.bottom() > one.bottom() && fraction.width() < one.width() * 2.0);
+        assert!(power.top() < one.top() && power.bottom() == one.bottom());
+        assert!(root.top() < one.top() && root.width() > one.width());
+        assert!(measure("(1/2)^2").height() > fraction.height());
+        // Everything has a size, however odd.
+        for text in ["", "≈ 0.5…", "root(1/2, 1/3)^(1/4)/|2/3|", "can't be worked out"] {
+            assert!(measure(text).is_finite(), "{text}");
+        }
+    }
+
+    #[test]
     fn clearing() {
         let mut s = Screen::new(&["x = 2", "x + 1"]);
         s.app.clear(true);
@@ -673,7 +862,7 @@ mod tests {
 
     #[test]
     fn only_so_much_history_is_kept() {
-        let entry = |i: usize| Entry { input: i.to_string(), result: Some(Ok(i.to_string())) };
+        let entry = |i: usize| Entry { result: Some(Ok(i.to_string())), ..Entry::new(i.to_string()) };
         let saved = Saved { entries: (0..MAX_ENTRIES).map(entry).collect(), ..Saved::default() };
         let s = Screen::reopened(saved, &["1 + 1"]);
         assert_eq!((s.app.entries.len(), s.app.entries[0].input.as_str(), s.last()), (MAX_ENTRIES, "1", "2"));
