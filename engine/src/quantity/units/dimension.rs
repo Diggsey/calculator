@@ -6,74 +6,78 @@ use crate::exact::expr::{Q, int};
 use num_traits::{One, Signed, Zero};
 
 /// A unit that isn't made of any others.
-struct Base {
-    symbol: &'static str,
-    /// Whether it measures the logarithm of something.
-    is_logarithm: bool,
-}
-
-const fn base(symbol: &'static str) -> Base {
-    Base { symbol, is_logarithm: false }
-}
-
-const fn logarithm(symbol: &'static str) -> Base {
-    Base { symbol, is_logarithm: true }
-}
-
-/// In the order to write them, so with masses first as in kg·m.
-const BASES: [Base; 12] = [
-    base("kg"),
-    base("m"),
-    base("s"),
-    base("A"),
-    base("K"),
-    base("mol"),
-    base("cd"),
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Base {
+    Kilogram,
+    Metre,
+    Second,
+    Ampere,
+    Kelvin,
+    Mole,
+    Candela,
     // These aren't base units in the SI, but have to be tracked for the same reason: without
     // them, bytes per second times seconds would be a plain number.
-    base("rad"),
-    base("bit"),
-    logarithm("Np"),
-    logarithm("octave"),
-    logarithm("ΔpH"),
-];
-
-/// Where a base unit is in `BASES`. It is a mistake that stops the build if it isn't there.
-const fn position(symbol: &str) -> usize {
-    let mut i = 0;
-    while i < BASES.len() {
-        if is_same(BASES[i].symbol, symbol) {
-            return i;
-        }
-        i += 1;
-    }
-    panic!("not a base unit")
+    Radian,
+    Bit,
+    Neper,
+    Octave,
+    PhDifference,
 }
 
-/// `==` can't be used in a constant.
-const fn is_same(a: &str, b: &str) -> bool {
-    let (a, b) = (a.as_bytes(), b.as_bytes());
-    let mut i = 0;
-    while i < a.len() && i < b.len() && a[i] == b[i] {
-        i += 1;
+impl Base {
+    /// In the order to write them, so with masses first as in kg·m.
+    const ALL: [Base; 12] = [
+        Base::Kilogram,
+        Base::Metre,
+        Base::Second,
+        Base::Ampere,
+        Base::Kelvin,
+        Base::Mole,
+        Base::Candela,
+        Base::Radian,
+        Base::Bit,
+        Base::Neper,
+        Base::Octave,
+        Base::PhDifference,
+    ];
+
+    fn symbol(self) -> &'static str {
+        match self {
+            Base::Kilogram => "kg",
+            Base::Metre => "m",
+            Base::Second => "s",
+            Base::Ampere => "A",
+            Base::Kelvin => "K",
+            Base::Mole => "mol",
+            Base::Candela => "cd",
+            Base::Radian => "rad",
+            Base::Bit => "bit",
+            Base::Neper => "Np",
+            Base::Octave => "octave",
+            Base::PhDifference => "ΔpH",
+        }
     }
-    i == a.len() && i == b.len()
+
+    /// Whether it measures the logarithm of something.
+    fn is_logarithm(self) -> bool {
+        matches!(self, Base::Neper | Base::Octave | Base::PhDifference)
+    }
 }
 
 /// Whole powers of the base units, for the units that have names.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Powers([i64; BASES.len()]);
+pub(crate) struct Powers([i64; Base::ALL.len()]);
 
 impl Powers {
-    const fn of(symbol: &str) -> Powers {
+    const fn of(base: Base) -> Powers {
         let mut out = NONE;
-        out.0[position(symbol)] = 1;
+        out.0[base as usize] = 1;
         out
     }
 
     pub(super) const fn times(mut self, o: Powers) -> Powers {
         let mut i = 0;
-        while i < BASES.len() {
+        while i < Base::ALL.len() {
             self.0[i] += o.0[i];
             i += 1;
         }
@@ -82,7 +86,7 @@ impl Powers {
 
     pub(super) const fn power(mut self, n: i64) -> Powers {
         let mut i = 0;
-        while i < BASES.len() {
+        while i < Base::ALL.len() {
             self.0[i] *= n;
             i += 1;
         }
@@ -94,20 +98,20 @@ impl Powers {
     }
 }
 
-pub(super) const NONE: Powers = Powers([0; BASES.len()]);
+pub(super) const NONE: Powers = Powers([0; Base::ALL.len()]);
 
-pub(super) const KILOGRAM: Powers = Powers::of("kg");
-pub(super) const METRE: Powers = Powers::of("m");
-pub(super) const SECOND: Powers = Powers::of("s");
-pub(super) const AMPERE: Powers = Powers::of("A");
-pub(super) const KELVIN: Powers = Powers::of("K");
-pub(super) const MOLE: Powers = Powers::of("mol");
-pub(super) const CANDELA: Powers = Powers::of("cd");
-pub(super) const RADIAN: Powers = Powers::of("rad");
-pub(super) const BIT: Powers = Powers::of("bit");
-pub(super) const NEPER: Powers = Powers::of("Np");
-pub(super) const OCTAVE: Powers = Powers::of("octave");
-pub(super) const PH_DIFFERENCE: Powers = Powers::of("ΔpH");
+pub(super) const KILOGRAM: Powers = Powers::of(Base::Kilogram);
+pub(super) const METRE: Powers = Powers::of(Base::Metre);
+pub(super) const SECOND: Powers = Powers::of(Base::Second);
+pub(super) const AMPERE: Powers = Powers::of(Base::Ampere);
+pub(super) const KELVIN: Powers = Powers::of(Base::Kelvin);
+pub(super) const MOLE: Powers = Powers::of(Base::Mole);
+pub(super) const CANDELA: Powers = Powers::of(Base::Candela);
+pub(super) const RADIAN: Powers = Powers::of(Base::Radian);
+pub(super) const BIT: Powers = Powers::of(Base::Bit);
+pub(super) const NEPER: Powers = Powers::of(Base::Neper);
+pub(super) const OCTAVE: Powers = Powers::of(Base::Octave);
+pub(super) const PH_DIFFERENCE: Powers = Powers::of(Base::PhDifference);
 
 pub(super) const AREA: Powers = METRE.power(2);
 pub(super) const VOLUME: Powers = METRE.power(3);
@@ -166,12 +170,10 @@ pub(super) const NAMES: &[(Powers, &str)] = &[
     (PH_DIFFERENCE, "a difference in acidity"),
 ];
 
-const ANGLE: usize = position("rad");
-
 /// The powers of the base units in a quantity, which needn't be whole. Boxed because the
 /// parser holds several of these for every level of brackets.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Dimension(Box<[Q; BASES.len()]>);
+pub(crate) struct Dimension(Box<[Q; Base::ALL.len()]>);
 
 impl From<Powers> for Dimension {
     fn from(powers: Powers) -> Dimension {
@@ -197,12 +199,12 @@ impl Dimension {
     }
 
     pub(crate) fn angle(&self) -> &Q {
-        &self.0[ANGLE]
+        &self.0[Base::Radian as usize]
     }
 
     pub(crate) fn without_angle(&self) -> Dimension {
         let mut out = self.clone();
-        out.0[ANGLE] = Q::zero();
+        out.0[Base::Radian as usize] = Q::zero();
         out
     }
 
@@ -213,7 +215,7 @@ impl Dimension {
 
     /// Gains and the like are logarithms, so one times another means nothing.
     pub(crate) fn check(&self) -> Result<(), Error> {
-        if BASES.iter().zip(&*self.0).all(|(base, e)| !base.is_logarithm || (e.is_integer() && e.abs() <= Q::one())) {
+        if self.bases().all(|(base, e)| !base.is_logarithm() || (e.is_integer() && e.abs() <= Q::one())) {
             return Ok(());
         }
         Err(Error::Units("logarithms such as dB can't be multiplied together or raised to a power".into()))
@@ -224,8 +226,12 @@ impl Dimension {
         NAMES.iter().find(|(powers, _)| *self == Dimension::from(*powers)).map(|(_, name)| *name)
     }
 
+    fn bases(&self) -> impl Iterator<Item = (Base, &Q)> {
+        Base::ALL.into_iter().map(|base| (base, &self.0[base as usize])).filter(|(_, e)| !e.is_zero())
+    }
+
     /// The symbols and powers of the base units in this.
-    pub(super) fn bases(&self) -> impl Iterator<Item = (&'static str, &Q)> {
-        BASES.iter().zip(&*self.0).filter(|(_, e)| !e.is_zero()).map(|(base, e)| (base.symbol, e))
+    pub(super) fn symbols(&self) -> impl Iterator<Item = (&'static str, &Q)> {
+        self.bases().map(|(base, e)| (base.symbol(), e))
     }
 }

@@ -30,7 +30,7 @@ impl Dimension {
     /// The product of base units with this dimension.
     pub(crate) fn base_unit(&self) -> Unit {
         let symbol = |text| Symbol::find(text).expect("base units are in the table");
-        Unit(self.bases().map(|(text, e)| (symbol(text), e.clone())).collect())
+        Unit(self.symbols().map(|(text, e)| (symbol(text), e.clone())).collect())
     }
 }
 
