@@ -30,30 +30,32 @@ and stored values when closed, including those from more than one window.
 
 The engine, in `engine/src`, in the order that a calculation goes through it:
 
-- `syntax.rs` turns text into a tree, which decides what divides what and what a unit applies
-  to. `eval.rs` works that out exactly (`0.1` is 1/10), and `math.rs` lays it out as fractions,
-  powers and roots for a frontend to draw.
-- `quantity.rs` adds dimensions and kinds to numbers, and decides which can be combined.
+- `text/` deals with what is written. `parser.rs` turns it into a tree, which decides what
+  divides what and what a unit applies to. `eval.rs` works that out exactly (`0.1` is 1/10),
+  and `layout.rs` arranges it as fractions, powers and roots for a frontend to draw. `edit.rs`
+  tells a frontend how some text splits up and what a unit added to it would go with, so that
+  typing follows the same rules.
+- `quantity/` adds dimensions and kinds to numbers, and decides which can be combined.
   Magnitudes are in base units, so nothing below it knows about units. `units.rs` lists the
-  units and prefixes, and picks which to show.
-- `functions.rs` lists every function and constant, for the parser and for frontends to build
-  help or buttons from.
-- `canon/` reduces an expression to a sum of products of irreducible parts. This decides most
-  equalities outright, and `prove.rs` tries every proof on the rest, including whether a
-  divisor is zero.
-- `search.rs` applies every rewriting rule to every part of a value, and `forms.rs` and
-  `rules.egg` hand the results to egglog to find other ways of writing it. "Simplest" is the
-  cost function in `forms.rs`: few symbols, short integers, no roots in denominators.
-- `views.rs` labels the forms that come out, and writes the decimals.
+  units and prefixes, and picks which to show. `functions.rs` lists every function and
+  constant, for the parser and for frontends to build help or buttons from.
+- `exact/` holds values. `expr.rs` is a value as it might be written, and `canon/` reduces that
+  to a sum of products of irreducible parts. This decides most equalities outright, and
+  `canon/prove.rs` tries every proof on the rest, including whether a divisor is zero.
 - `numeric/` computes decimals with a proven error bound, and double-checks every form before
   it is shown.
+- `display/` finds the ways to write an answer. `search.rs` applies every rewriting rule to
+  every part of it, and `egraph.rs` and `rules.egg` hand the results to egglog to find more.
+  "Simplest" is the cost function in `egraph.rs`: few symbols, short integers, no roots in
+  denominators. `views.rs` labels the forms that come out, and writes the decimals.
+- `answer.rs` is what a calculation comes to, in each of its units and forms.
 - `session.rs` is what a frontend remembers between calculations: stored values, and which
   form and unit of the answer is shown. `cli` and `gui` are both built on it.
-- `edit.rs` tells a frontend how some text splits up and what a unit added to it would go with,
-  so that typing follows the same rules as working it out.
 - `stop.rs` lets a frontend give up on a calculation.
 
-The identities are in `engine/src/rules`:
+The structures it goes through on the way are drawn at the top of `lib.rs`.
+
+The identities are in `engine/src/exact/rules`:
 
 - `algebraic.rs` proves that combinations of roots and of cosines of fractions of π are zero,
   by how small they could be if they weren't.
@@ -78,7 +80,7 @@ The window, in `gui/src`:
 - `items.rs` lets the input be edited an item at a time, such as `floor(`.
 - `keypad.rs` lists the keys in each mode, and `menu.rs` is what pops up from those that need a
   unit or a name.
-- `typeset.rs` draws the layouts from `math.rs`.
+- `typeset.rs` draws the layouts from `layout.rs`.
 - `worker.rs` runs calculations away from what draws the window, so that it never freezes.
   `lane.rs` does them in order, and starts again if one fails or is stopped.
 - `platform/` has what differs between a window and the web page in `gui/index.html`, such as

@@ -4,7 +4,7 @@
 use crate::items::Insert;
 use crate::{menu, theme, typeset};
 use eframe::egui::{Color32, CursorIcon, Id, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2};
-use engine::Math;
+use engine::Layout;
 use engine::functions::{CONSTANTS, FUNCTIONS};
 use serde::{Deserialize, Serialize};
 
@@ -339,11 +339,11 @@ fn show_key(ui: &mut Ui, key: &Key, rect: Rect, shift: bool) -> Option<Press> {
     key.second.filter(|_| response.secondary_clicked() || response.long_touched()).map(|(_, press)| press)
 }
 
-fn face(label: &str) -> Math {
+fn face(label: &str) -> Layout {
     // It isn't a calculation without something to multiply.
     match label.strip_prefix('×').filter(|rest| !rest.is_empty()) {
-        Some(rest) => Math::Row(vec![Math::Text("×".into()), Math::read(rest)]),
-        None => Math::read(label),
+        Some(rest) => Layout::Row(vec![Layout::Text("×".into()), Layout::read(rest)]),
+        None => Layout::read(label),
     }
 }
 

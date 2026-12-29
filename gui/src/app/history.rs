@@ -4,7 +4,7 @@ use crate::platform;
 use crate::typeset::{self, Style};
 use crate::worker::State;
 use eframe::egui::{Label, RichText, ScrollArea, Ui};
-use engine::Math;
+use engine::Layout;
 use serde::{Deserialize, Serialize};
 
 /// The sizes of the text, other than for the last result.
@@ -94,7 +94,7 @@ pub fn show(ui: &mut Ui, entries: &[Entry], largest: f32) -> Option<Action> {
         for (i, entry) in entries.iter().enumerate() {
             let (weak, strong) = (ui.visuals().weak_text_color(), ui.visuals().strong_text_color());
             let style = |size, color| Style { size, color, selected: false, one_line: false };
-            let input = typeset::show(ui, &Math::read(&entry.input), &entry.input, style(CALCULATION, weak));
+            let input = typeset::show(ui, &Layout::read(&entry.input), &entry.input, style(CALCULATION, weak));
             let menu = |ui: &mut Ui| entry_menu(ui, entry);
             input.context_menu(|ui| action = menu(ui).or(action.take()));
             if input.on_hover_text("Click to edit, right-click for more").clicked() {
@@ -109,7 +109,7 @@ pub fn show(ui: &mut Ui, entries: &[Entry], largest: f32) -> Option<Action> {
                     ui.add(Label::new(RichText::new(e).color(ui.visuals().error_fg_color)).wrap());
                 }
                 Some(Ok(text)) => {
-                    let result = typeset::show(ui, &Math::read(text), text, style(size, strong));
+                    let result = typeset::show(ui, &Layout::read(text), text, style(size, strong));
                     result.context_menu(|ui| action = menu(ui).or(action.take()));
                     if result.on_hover_text("Click to copy, right-click for more").clicked() {
                         action = entry.copy().map(Action::Copy);

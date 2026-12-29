@@ -8,7 +8,7 @@ mod real;
 pub(crate) use ball::Ball;
 
 use crate::Error;
-use crate::expr::{Expr, Func, Q};
+use crate::exact::expr::{Expr, Func, Q};
 use ball::{pi, quarter_turn};
 use num_bigint::BigInt;
 use num_traits::{One, Signed, ToPrimitive, Zero};
@@ -67,7 +67,7 @@ pub(crate) fn real(x: &Expr, w: u64) -> Option<Real> {
 }
 
 /// The value in units of 2^-p.
-pub(crate) fn eval(x: &Expr, p: u64) -> Option<Ball> {
+pub(crate) fn enclose(x: &Expr, p: u64) -> Option<Ball> {
     real(x, p)?.to_fixed(p)
 }
 
@@ -90,7 +90,7 @@ pub(crate) fn floor(x: &Expr) -> Result<BigInt, Error> {
     let size = [64, 512, 4096].into_iter().find_map(|w| real(x, w)?.top()).and_then(|top| top.max(0.into()).to_u64());
     let size = size.filter(|n| *n <= MAX_WHOLE_BITS).ok_or(Error::TooLarge)?;
     let found = precisions(64, limit(x)).find_map(|bits| {
-        let t = eval(x, size + bits)?;
+        let t = enclose(x, size + bits)?;
         let p = size + bits;
         let k: BigInt = t.lo() >> p;
         (k == t.hi() >> p).then_some(k)

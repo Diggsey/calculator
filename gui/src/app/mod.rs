@@ -19,7 +19,7 @@ use eframe::egui::{
     Align, Button, CentralPanel, ComboBox, Context, Event, FontDefinitions, FontFamily, FontId, Frame, Key, Label, Layout,
     Modifiers, Panel, Popup, RawInput, RichText, ScrollArea, Stroke, TextStyle, ThemePreference, Ui, Vec2,
 };
-use engine::{ANSWER, Math};
+use engine::ANSWER;
 use history::{Action, Entry};
 use panel::SidePanel;
 use saved::{MAX_ENTRIES, Saved};
@@ -562,7 +562,7 @@ impl App {
                     }
                     let color = ui.visuals().text_color();
                     let style = Style { size: 14.0, color, selected: i == self.state.form, one_line: true };
-                    if typeset::show(ui, &Math::read(&view.text), &view.text, style).clicked() {
+                    if typeset::show(ui, &engine::Layout::read(&view.text), &view.text, style).clicked() {
                         request = Some(Request::Form(i));
                     }
                 });
@@ -592,9 +592,9 @@ impl App {
         ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), PREVIEW_HEIGHT), Layout::left_to_right(Align::Center), |ui| {
             ui.set_min_height(PREVIEW_HEIGHT);
             if let Some(result) = self.preview().and_then(|p| p.result.as_deref()) {
-                let math = Math::Row(vec![Math::Text("= ".into()), Math::read(result)]);
+                let layout = engine::Layout::Row(vec![engine::Layout::Text("= ".into()), engine::Layout::read(result)]);
                 let color = ui.visuals().weak_text_color();
-                typeset::show(ui, &math, &format!("= {result}"), Style { size: 14.0, color, selected: false, one_line: true });
+                typeset::show(ui, &layout, &format!("= {result}"), Style { size: 14.0, color, selected: false, one_line: true });
             }
         });
         self.editor.show(ui, if self.mode == Mode::Simple { 24.0 } else { 18.0 });

@@ -205,7 +205,7 @@ fn layouts_take_sensible_room() {
     let measure = |text: &str| {
         let mut out = None;
         let input = RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), Vec2::splat(500.0))), ..Default::default() };
-        let mut output = s.ctx.run_ui(input, |ui| out = Some(typeset::size(ui, &Math::read(text), 20.0)));
+        let mut output = s.ctx.run_ui(input, |ui| out = Some(typeset::size(ui, &engine::Layout::read(text), 20.0)));
         output.textures_delta.clear();
         out.unwrap()
     };

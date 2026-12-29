@@ -4,7 +4,7 @@ use eframe::egui::epaint::QuadraticBezierShape;
 use eframe::egui::{
     Color32, FontFamily, FontId, Galley, Pos2, Rect, Response, Role, Sense, Stroke, TextStyle, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
-use engine::Math;
+use engine::Layout;
 use std::sync::Arc;
 
 /// The smallest that anything raised gets.
@@ -66,7 +66,7 @@ fn text(ui: &Ui, text: &str, size: f32) -> Piece {
     Piece { width, above: above.min(baseline), below: below.min(height - baseline), shapes }
 }
 
-fn row<'a>(ui: &Ui, parts: impl IntoIterator<Item = &'a Math>, size: f32) -> Piece {
+fn row<'a>(ui: &Ui, parts: impl IntoIterator<Item = &'a Layout>, size: f32) -> Piece {
     let mut out = Piece::empty();
     parts.into_iter().for_each(|x| out.append(piece(ui, x, size)));
     out
@@ -102,12 +102,12 @@ fn stroke(size: f32) -> f32 {
     (size / 14.0).max(1.0)
 }
 
-fn piece(ui: &Ui, math: &Math, size: f32) -> Piece {
+fn piece(ui: &Ui, layout: &Layout, size: f32) -> Piece {
     let line = stroke(size);
-    match math {
-        Math::Text(t) => text(ui, t, size),
-        Math::Row(xs) => row(ui, xs, size),
-        Math::Fraction(top, bottom) => {
+    match layout {
+        Layout::Text(t) => text(ui, t, size),
+        Layout::Row(xs) => row(ui, xs, size),
+        Layout::Fraction(top, bottom) => {
             let smaller = (size * 0.85).max(SMALLEST.min(size));
             let (top, bottom) = (piece(ui, top, smaller), piece(ui, bottom, smaller));
             // Level with the middle of a minus sign.
@@ -122,7 +122,7 @@ fn piece(ui: &Ui, math: &Math, size: f32) -> Piece {
             out.width = width + margin;
             out
         }
-        Math::Power(base, exponent) => {
+        Layout::Power(base, exponent) => {
             let mut out = piece(ui, base, size);
             let exponent = piece(ui, exponent, (size * 0.7).max(SMALLEST.min(size)));
             // Raised to the top of the base, and no lower than usual for a tall exponent.
@@ -130,7 +130,7 @@ fn piece(ui: &Ui, math: &Math, size: f32) -> Piece {
             out.add(exponent, out.width + size * 0.04, -up);
             out
         }
-        Math::Root(degree, inside) => {
+        Layout::Root(degree, inside) => {
             let inside = piece(ui, inside, size);
             let (top, bottom) = (-inside.above - size * 0.14 - line, inside.below);
             let mut out = Piece::empty();
@@ -157,15 +157,15 @@ fn piece(ui: &Ui, math: &Math, size: f32) -> Piece {
             out.width = out.width.max(end) + size * 0.06;
             out
         }
-        Math::Brackets(x) => enclose(ui, piece(ui, x, size), size, false),
-        Math::Bars(x) => enclose(ui, piece(ui, x, size), size, true),
+        Layout::Brackets(x) => enclose(ui, piece(ui, x, size), size, false),
+        Layout::Bars(x) => enclose(ui, piece(ui, x, size), size, true),
     }
 }
 
 /// Splits into lines no wider than `width`, or gives up if something can't be split.
-fn lines(ui: &Ui, math: &Math, size: f32, width: f32) -> Option<Vec<Piece>> {
-    let parts = match math {
-        Math::Row(xs) => &xs[..],
+fn lines(ui: &Ui, layout: &Layout, size: f32, width: f32) -> Option<Vec<Piece>> {
+    let parts = match layout {
+        Layout::Row(xs) => &xs[..],
         x => std::slice::from_ref(x),
     };
     let mut out = vec![Piece::empty()];
@@ -174,7 +174,7 @@ fn lines(ui: &Ui, math: &Math, size: f32, width: f32) -> Option<Vec<Piece>> {
         let last = out.last_mut().expect("there is always a line");
         if last.width + whole.width <= width {
             last.append(whole);
-        } else if let (Math::Text(t), true) = (part, whole.width > width) {
+        } else if let (Layout::Text(t), true) = (part, whole.width > width) {
             // Long numbers can be split anywhere.
             for c in t.chars() {
                 let c = text(ui, c.encode_utf8(&mut [0; 4]), size);
@@ -203,11 +203,11 @@ pub struct Style {
 
 /// Something that can be clicked. `plain` is what it says, for screen readers, and is drawn
 /// instead if the layout doesn't fit.
-pub fn show(ui: &mut Ui, math: &Math, plain: &str, style: Style) -> Response {
+pub fn show(ui: &mut Ui, layout: &Layout, plain: &str, style: Style) -> Response {
     let Style { size, color, selected, one_line } = style;
     let pad = if one_line { vec2(6.0, 3.0) } else { vec2(0.0, 2.0) };
     let width = (ui.available_width() - pad.x * 2.0).max(size);
-    let fits = lines(ui, math, size, width).filter(|l| l.len() == 1 || !one_line);
+    let fits = lines(ui, layout, size, width).filter(|l| l.len() == 1 || !one_line);
     let lines = fits.unwrap_or_else(|| {
         let mut job = eframe::egui::text::LayoutJob::simple(plain.into(), font(size), Color32::PLACEHOLDER, width);
         job.wrap.break_anywhere = true;
@@ -248,11 +248,11 @@ pub fn show(ui: &mut Ui, math: &Math, plain: &str, style: Style) -> Response {
 }
 
 /// Draws in the middle of `rect`, smaller if it has to be.
-pub fn centred(ui: &Ui, math: &Math, size: f32, rect: Rect, color: Color32) {
-    let mut x = piece(ui, math, size);
+pub fn centred(ui: &Ui, layout: &Layout, size: f32, rect: Rect, color: Color32) {
+    let mut x = piece(ui, layout, size);
     let fit = (rect.width() / x.width).min(rect.height() / x.height());
     if fit < 1.0 {
-        x = piece(ui, math, size * fit);
+        x = piece(ui, layout, size * fit);
     }
     let corner = rect.center() - vec2(x.width, x.height()) / 2.0;
     draw(ui, &x, corner + vec2(0.0, x.above), color);
@@ -277,7 +277,7 @@ fn draw(ui: &Ui, piece: &Piece, origin: Pos2, color: Color32) {
 
 /// The room a layout takes on one line.
 #[cfg(test)]
-pub fn size(ui: &Ui, math: &Math, size: f32) -> Rect {
-    let piece = piece(ui, math, size);
+pub fn size(ui: &Ui, layout: &Layout, size: f32) -> Rect {
+    let piece = piece(ui, layout, size);
     Rect::from_min_max(pos2(0.0, -piece.above), pos2(piece.width, piece.below))
 }

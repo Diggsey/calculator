@@ -5,7 +5,7 @@
 //! towers of powers work, and very large is never confused with very small.
 
 use super::ball::{self, Ball};
-use crate::expr::Q;
+use crate::exact::expr::Q;
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::{One, Signed, ToPrimitive, Zero};
@@ -361,7 +361,7 @@ fn negligible() -> Real {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::expr::ratio;
+    use crate::exact::expr::ratio;
 
     /// Whether x is within its own bounds of `want`, and those are narrow.
     fn is_about(x: Option<Real>, want: f64) -> bool {

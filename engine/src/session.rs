@@ -1,7 +1,12 @@
 //! What a frontend remembers between calculations: stored values, the last answer, and which
 //! of its forms and units is shown.
 
-use crate::{Answer, Error, Form, Quantity, Vars, View};
+use crate::Answer;
+use crate::Error;
+use crate::Form;
+use crate::Quantity;
+use crate::Vars;
+use crate::View;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The most digits that can be asked for.
@@ -26,6 +31,13 @@ pub struct Session {
     wanted: Form,
     /// Which of the answer's units is shown.
     unit: usize,
+}
+
+/// Splits `name = expression`. Returns `None` for a plain expression.
+fn assignment(text: &str) -> Option<Result<(&str, &str), Error>> {
+    let (name, rest) = text.split_once('=')?;
+    let name = name.trim();
+    Some(crate::check_name(name).map(|()| (name, rest)))
 }
 
 /// Each stored value as `Session::save` writes it, with its name.
@@ -101,8 +113,8 @@ impl Session {
             let name = parts.next().unwrap_or_default();
             let rest: Vec<&str> = parts.collect();
             // A later version may have taken the name for something else.
-            let free = name == ANSWER || crate::eval::reserved(name).is_none();
-            let value = <[&str; 3]>::try_from(rest).ok().filter(|_| free).and_then(|x| Quantity::restored(x).ok());
+            let free = name == ANSWER || crate::text::eval::reserved(name).is_none();
+            let value = <[&str; 3]>::try_from(rest).ok().filter(|_| free).and_then(|x| crate::text::eval::restored(x).ok());
             match value {
                 Some(value) => drop(self.vars.insert(name.into(), value)),
                 None => {
@@ -126,7 +138,7 @@ impl Session {
     }
 
     fn calculate(&mut self, line: &str) -> Result<(), Error> {
-        let (name, text) = match crate::assignment(line) {
+        let (name, text) = match assignment(line) {
             Some(split) => split.map(|(name, text)| (Some(name), text))?,
             None => (None, line),
         };
