@@ -547,6 +547,59 @@ pub fn describe(symbol: &str) -> Option<String> {
     Some(format!("{}{}", s.prefix.map_or("", |p| p.name), s.unit.name))
 }
 
+/// Units that go together, for choosing from.
+pub struct Group {
+    /// What they measure, such as `length`.
+    pub measures: &'static str,
+    /// How to write each of them. Powers are raised, as in m².
+    pub units: Vec<String>,
+}
+
+/// Every named unit in the sizes that are most used, and some common combinations.
+pub fn groups() -> Vec<Group> {
+    let raise = |unit: &Unit| {
+        let mut out = String::new();
+        let mut raised = false;
+        for c in unit.to_string().chars() {
+            match c.to_digit(10).filter(|_| raised) {
+                Some(d) => out.extend("⁰¹²³⁴⁵⁶⁷⁸⁹".chars().nth(d as usize)),
+                None if c == '^' => raised = true,
+                None => {
+                    raised = false;
+                    out.push(c);
+                }
+            }
+        }
+        out
+    };
+    let sizes = |u: &'static NamedUnit| {
+        let sizes = if u.sizes.is_empty() { &[""][..] } else { u.sizes };
+        sizes.iter().map(move |size| format!("{size}{}", u.symbol))
+    };
+    let ratio = |u: &NamedUnit| u.powers == NONE;
+    let named = |u: &NamedUnit| u.dimension().name().filter(|_| u.kind.is_none());
+    let mut out = vec![];
+    for (powers, name) in NAMES {
+        let dimension = Dimension::new(*powers);
+        let own = || UNITS.iter().filter(|u| named(u) == Some(name));
+        let mut units: Vec<String> = own().flat_map(sizes).collect();
+        units.extend(COMPOUNDS.iter().map(|c| Unit::compound(c)).filter(|u| u.dimension() == dimension).map(|u| raise(&u)));
+        // The base units are only of use where there is nothing shorter, such as N.
+        if !own().any(|u| u.takes_prefixes) {
+            let base = raise(&dimension.base_unit());
+            if !units.contains(&base) {
+                units.insert(0, base);
+            }
+        }
+        out.push(Group { measures: name.split_once(' ').map_or(*name, |(_, name)| name), units });
+    }
+    let rest = |wanted: &dyn Fn(&NamedUnit) -> bool| UNITS.iter().filter(|u| wanted(u)).flat_map(sizes).collect();
+    out.push(Group { measures: FREQUENCY, units: rest(&|u| u.kind == Some(FREQUENCY)) });
+    out.push(Group { measures: "ratio", units: rest(&ratio) });
+    out.push(Group { measures: "other", units: rest(&|u| !ratio(u) && named(u).is_none() && u.kind != Some(FREQUENCY)) });
+    out
+}
+
 /// The highest power of a unit, and the largest denominator of one.
 const MAX_POWER: i64 = 1_000;
 

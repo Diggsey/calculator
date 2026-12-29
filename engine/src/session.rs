@@ -47,6 +47,16 @@ impl Session {
         self.vars.iter().filter_map(line).collect()
     }
 
+    /// The names of the stored values, apart from `ans`.
+    pub fn names(&self) -> Vec<&str> {
+        self.vars.keys().map(String::as_str).filter(|name| *name != ANSWER).collect()
+    }
+
+    /// The simplest form of a stored value.
+    pub fn value(&self, name: &str) -> Option<String> {
+        self.vars.contains_key(name).then(|| crate::evaluate(name, &self.vars).ok())?.map(|a| a.simplest())
+    }
+
     /// Brings back values that were saved. Returns the names of any that couldn't be.
     pub fn restore(&mut self, saved: &str) -> Vec<String> {
         let mut lost = vec![];

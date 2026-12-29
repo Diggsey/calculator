@@ -57,8 +57,7 @@ impl View {
 /// A number and a unit, with the brackets needed for all of the number to be in that unit.
 /// `written` is how to write the unit, and `exact` is whether this has to be read back.
 fn join(number: &str, unit: &Unit, written: &str, exact: bool) -> String {
-    // A unit binds to the number before it, so 1/2 m would be 1/(2 m).
-    // And % binds more tightly than powers and roots.
+    // Without brackets 1/2 m means the same on its own, but not after 10 s ×. And % binds more tightly than powers and roots.
     let loose = written.starts_with('%') && number.contains(['^', '√']);
     // A mixed number is all one number, though.
     let whole = is_mixed(number);

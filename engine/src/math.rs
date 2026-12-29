@@ -1,6 +1,7 @@
 //! The layout of a calculation or an answer: what goes over what, and what is raised. It is
 //! read from the text, following the same rules as `parse`, so that whatever is drawn shows
-//! how the calculator understands it: `1/2 m` has the metre below the line.
+//! how the calculator understands it: `10 m / 2 s` has the second below the line,
+//! and `1/2 m` has the metre beside it.
 
 use crate::functions;
 use crate::units::Unit;
@@ -22,6 +23,15 @@ pub enum Math {
 }
 
 const MAX_DEPTH: usize = 100;
+
+/// Whether something has a unit, as far as can be told without working it out.
+#[derive(Clone, Copy, PartialEq)]
+enum Measured {
+    Yes,
+    No,
+    /// It has a stored value in it, or units inside brackets that might cancel.
+    Maybe,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 enum Token {
@@ -193,10 +203,20 @@ impl Reader {
                 parts.push(text("%"));
                 continue;
             }
-            if self.eat('/') {
-                parts.push(text("/"));
+            if self.next() != Some(&Token::Op('/')) {
+                parts.push(self.unit()?);
+                continue;
             }
-            parts.push(self.unit()?);
+            loop {
+                if self.eat('/') {
+                    parts.push(text("/"));
+                } else if self.eat('*') || self.eat('·') || self.eat('×') {
+                    parts.push(text("·"));
+                } else {
+                    break;
+                }
+                parts.push(self.unit()?);
+            }
         }
         Some(row(parts))
     }
@@ -228,8 +248,9 @@ impl Reader {
 
     fn product(&mut self) -> Option<Math> {
         // The sign of a fraction goes beside it and not on top.
+        let start = self.at;
         let sign = self.signs();
-        let mut parts = vec![self.power(true)?];
+        let mut parts = vec![self.power(true, false)?];
         loop {
             if self.eat('*') {
                 parts.extend([text(" × "), self.unary()?]);
@@ -238,13 +259,25 @@ impl Reader {
             } else if self.eat('·') {
                 parts.extend([text("·"), self.unary()?]);
             } else if self.eat('/') {
+                let measured = self.measured(start);
+                let from = self.at;
+                let mut bottom = self.signed(measured != Measured::Yes)?;
+                let suffix = if measured == Measured::Yes { None } else { self.suffix() };
+                if suffix.is_some() && measured == Measured::Maybe {
+                    // It isn't known whether the unit would go below the line.
+                    self.at = from;
+                    bottom = self.unary()?;
+                    parts.extend([text(" / "), bottom]);
+                    continue;
+                }
                 let top = row(parts).bare();
-                let bottom = self.unary()?.bare();
-                parts = vec![Math::Fraction(Box::new(top), Box::new(bottom))];
+                parts = vec![Math::Fraction(Box::new(top), Box::new(bottom.bare()))];
+                parts.extend(suffix);
             } else if self.eat_name("mod") {
                 parts.extend([text(" mod "), self.unary()?]);
             } else if matches!(self.next(), Some(Token::Name(name)) if name != "to")
                 || matches!(self.next(), Some(Token::Op('(' | '√')))
+                || (matches!(self.next(), Some(Token::Number(_))) && self.after_value())
                 || (!self.in_bars && self.next() == Some(&Token::Op('|')))
             {
                 let number = matches!(parts.last(), Some(Math::Text(t)) if t.ends_with(|c: char| c.is_ascii_digit()));
@@ -252,12 +285,54 @@ impl Reader {
                 if !number && !brackets {
                     parts.push(text(" "));
                 }
-                parts.push(self.power(false)?);
+                parts.push(self.power(false, false)?);
             } else {
                 break;
             }
         }
         Some(row(sign.into_iter().chain(parts).collect()))
+    }
+
+    fn measured(&self, start: usize) -> Measured {
+        let mut depth = 0;
+        let mut out = Measured::No;
+        // Without the division sign.
+        for i in start..self.at - 1 {
+            match &self.tokens[i] {
+                Token::Op('(') => depth += 1,
+                Token::Op(')') => depth -= 1,
+                Token::Op('%') => out = Measured::Maybe,
+                Token::Name(name) => {
+                    let call = functions::function(name).filter(|_| self.tokens[i + 1] == Token::Op('('));
+                    if let Some(f) = call {
+                        // These give an angle.
+                        if ["asin", "acos", "atan"].contains(&f.name) {
+                            out = Measured::Maybe;
+                        }
+                    } else if Unit::named(name).is_some() {
+                        if depth == 0 {
+                            return Measured::Yes;
+                        }
+                        out = Measured::Maybe;
+                    } else if name != "mod" && functions::constant(name).is_none() {
+                        out = Measured::Maybe;
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// Whether a number here multiplies what is before it.
+    fn after_value(&self) -> bool {
+        let mut before = self.tokens[..self.at].iter().rev().skip_while(|t| matches!(t, Token::Raised(_)));
+        match before.next() {
+            Some(Token::Name(name)) => Unit::named(name).is_none(),
+            Some(Token::Op(c)) => matches!(c, ')' | '!' | '|'),
+            Some(Token::Number(_)) => matches!(self.tokens[self.at - 1], Token::Raised(_)),
+            _ => false,
+        }
     }
 
     fn signs(&mut self) -> Option<Math> {
@@ -272,8 +347,13 @@ impl Reader {
     }
 
     fn unary(&mut self) -> Option<Math> {
+        self.signed(false)
+    }
+
+    /// `bare` is whether to leave any unit after it alone.
+    fn signed(&mut self, bare: bool) -> Option<Math> {
         let sign = self.signs();
-        let x = self.power(false)?;
+        let x = self.power(false, bare)?;
         Some(match sign {
             Some(sign) => row(vec![sign, x]),
             None => x,
@@ -281,13 +361,14 @@ impl Reader {
     }
 
     /// `first` is whether nothing is multiplied by this from the left.
-    fn power(&mut self, first: bool) -> Option<Math> {
+    fn power(&mut self, first: bool, bare: bool) -> Option<Math> {
         self.deeper()?;
         let mut x = self.postfix()?;
         if self.eat('^') {
             x = Math::Power(Box::new(x), Box::new(self.exponent()?));
         }
         if !self.in_exponent
+            && !bare
             && let Some(unit) = self.suffix()
         {
             // The line of a fraction shows where it ends. After another number, though, it
@@ -423,8 +504,13 @@ impl Reader {
     }
 
     fn unit(&mut self) -> Option<Math> {
+        // After a division only those written next to each other stay together.
+        let divided = self.at > 0 && self.tokens[self.at - 1] == Token::Op('/');
         let mut parts = vec![self.unit_factor()?];
         loop {
+            if divided && matches!(self.next(), Some(Token::Op('/' | '*' | '·' | '×'))) {
+                return Some(row(parts));
+            }
             let from = self.at;
             let sign = if self.eat('/') {
                 "/"

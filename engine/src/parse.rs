@@ -201,8 +201,16 @@ impl Parser<'_> {
         }
         if self.eat('%') {
             Ok(Unit::named("%"))
-        } else if self.eat('/') {
-            Ok(self.unit()?.map(|u| u.power(&int(-1))))
+        } else if self.tokens.get(self.at) == Some(&Token::Op('/')) {
+            let mut out = Unit::none();
+            loop {
+                let divide = self.eat('/');
+                if !divide && !self.eat('*') {
+                    return Ok(Some(out));
+                }
+                let Some(unit) = self.unit()? else { return Ok(None) };
+                out = out.with(if divide { unit.power(&int(-1)) } else { unit });
+            }
         } else {
             self.unit()
         }
@@ -221,8 +229,14 @@ impl Parser<'_> {
     /// Units multiplied or divided together, if there are any here. Anything that follows
     /// but isn't a unit is left alone.
     fn unit(&mut self) -> Result<Option<Unit>, Error> {
+        // Division goes from left to right, so 6/s/s is 6/s² and not 6/(s/s). Only units
+        // that are written next to each other stay together after it, as in J/kg K.
+        let divided = self.at > 0 && self.tokens[self.at - 1] == Token::Op('/');
         let Some(mut out) = self.unit_factor()? else { return Ok(None) };
         loop {
+            if divided && matches!(self.tokens.get(self.at), Some(Token::Op('/' | '*'))) {
+                return Ok(Some(out));
+            }
             let from = self.at;
             let divide = self.eat('/');
             if !divide {
@@ -314,15 +328,27 @@ impl Parser<'_> {
     }
 
     fn product(&mut self) -> Result<Quantity, Error> {
+        let start = self.at;
         let mut factors = vec![self.unary()?];
+        // Where those after the last × start.
+        let mut run = 0;
         loop {
             if self.eat('*') {
+                run = factors.len();
                 factors.push(self.unary()?);
             } else if self.eat('/') {
-                factors.push(self.unary()?.inverse()?);
+                // 1/2 m is half a metre, but 10 m / 2 s is 5 m/s: once there has been a unit,
+                // the next one goes with the number beside it.
+                let first = factors.iter().all(|x| x.unit.is_none()) && !self.has_unit(start);
+                factors.push(self.signed(first)?.inverse()?);
+                if first && let Some(unit) = self.unit()? {
+                    let quotient = Quantity::product(factors.split_off(run))?;
+                    factors.push(quotient.measured_in(unit.check()?)?);
+                }
             } else if self.tokens.get(self.at) == Some(&Token::Name("mod".into())) {
                 self.at += 1;
                 let left = Quantity::product(std::mem::take(&mut factors))?;
+                run = 0;
                 factors.push(left.remainder(self.unary()?)?);
             } else if matches!(
                 self.tokens.get(self.at),
@@ -330,11 +356,10 @@ impl Parser<'_> {
             ) || matches!(self.tokens.get(self.at), Some(Token::Num(_) | Token::Op('(' | '√')))
                 || (!self.in_bars && self.tokens.get(self.at) == Some(&Token::Op('|')))
             {
-                // `2 3` is more likely a typo than a product.
-                if matches!(self.tokens[self.at], Token::Num(_)) {
+                if matches!(self.tokens[self.at], Token::Num(_)) && !self.after_value() {
                     return error("missing operator before a number");
                 }
-                factors.push(self.power(false)?);
+                factors.push(self.power(false, false)?);
             } else {
                 break;
             }
@@ -342,7 +367,44 @@ impl Parser<'_> {
         Quantity::product(factors)
     }
 
+    /// Whether a unit has been written since `start`, outside any brackets.
+    fn has_unit(&self, start: usize) -> bool {
+        let mut depth = 0;
+        (start..self.at).any(|i| match &self.tokens[i] {
+            Token::Op('(') => {
+                depth += 1;
+                false
+            }
+            Token::Op(')') => {
+                depth -= 1;
+                false
+            }
+            Token::Name(name) => {
+                let call = functions::function(name).is_some() && self.tokens.get(i + 1) == Some(&Token::Op('('));
+                depth == 0 && !call && Unit::named(name).is_some()
+            }
+            _ => false,
+        })
+    }
+
+    /// Whether a number here multiplies what is before it, as in `pi 2` or `(1 + 2)3`. `2 3`
+    /// is more likely a typo, and `6 ft 2 in` would be a sum.
+    fn after_value(&self) -> bool {
+        let mut before = self.tokens[..self.at].iter().rev().skip_while(|t| matches!(t, Token::Raised(_)));
+        match before.next() {
+            Some(Token::Name(name)) => Unit::named(name).is_none(),
+            Some(Token::Op(c)) => matches!(c, ')' | '!' | '|'),
+            Some(Token::Num(_)) => matches!(self.tokens[self.at - 1], Token::Raised(_)),
+            _ => false,
+        }
+    }
+
     fn unary(&mut self) -> Result<Quantity, Error> {
+        self.signed(false)
+    }
+
+    /// `bare` is whether to leave any unit after it alone.
+    fn signed(&mut self, bare: bool) -> Result<Quantity, Error> {
         let mut negative = false;
         loop {
             if self.eat('-') {
@@ -351,11 +413,11 @@ impl Parser<'_> {
                 break;
             }
         }
-        self.power(negative)
+        self.power(negative, bare)
     }
 
     /// `negative` is whether there was a minus sign before this.
-    fn power(&mut self, negative: bool) -> Result<Quantity, Error> {
+    fn power(&mut self, negative: bool, bare: bool) -> Result<Quantity, Error> {
         self.deeper()?;
         let base = self.postfix()?;
         let mut x = if self.eat('^') { base.power(&self.exponent()?)? } else { base };
@@ -363,8 +425,8 @@ impl Parser<'_> {
             // Before the unit, as -5 °C is five below zero and not the opposite of 5 °C.
             x = x.negated()?;
         }
-        // A unit binds to the number before it: 10 m / 2 s is 5 m/s.
         if !self.in_exponent
+            && !bare
             && let Some(unit) = self.unit()?
         {
             x = x.measured_in(unit.check()?)?;

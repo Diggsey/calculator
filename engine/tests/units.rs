@@ -56,7 +56,7 @@ fn units_bind_to_the_number_before() {
         ("3 m²", "3 m^2"),
         ("2^3 m", "8 m"),
         ("2 pi m", "2π m"),
-        ("1/2 m", "(1/2) /m"),
+        ("1/2 m", "(1/2) m"),
         ("(1/2) m", "(1/2) m"),
         ("10 J/(kg K)", "10 J/(kg·K)"),
         ("10 J/kg/K", "10 J/(kg·K)"),
@@ -361,7 +361,7 @@ fn temperatures() {
         assert!(unit_error(text).contains("below absolute zero"), "{text}");
     }
     for text in [
-        "20 °C + 30 °C", "300 K - 20 °C", "20 °C + 5", "2 * 20 °C", "20 °C / 2", "1/2 °C", "-(20 °C)",
+        "20 °C + 30 °C", "300 K - 20 °C", "20 °C + 5", "2 * 20 °C", "20 °C / 2", "2 * 1/2 °C", "-(20 °C)",
         "abs(-5 °C)", "round(20.4 °C)", "sqrt(20 °C)", "20 °C mod 3 °C", "min(20 °C, 300 K)", "5 J/(kg °C)",
         "5 Δ°C to °C", "20 °C to Δ°C", "20 °C to J", "mean(20 °C, 5 K)",
     ] {
@@ -546,7 +546,7 @@ fn short_decimals() {
         ("1/2", "0.5"),
         ("-1/20", "-0.05"),
         ("193/2", "96.5"),
-        ("7/4 km", "1.75 /km"),
+        ("7/4 km", "1.75 km"),
         ("(7/4) km", "1.75 km"),
         ("1/8", "1/8"),
         ("9/8", "1 1/8"),
@@ -566,4 +566,104 @@ fn short_decimals() {
     let owned = |views: &[(&'static str, &str)]| -> Vec<_> { views.iter().map(|(a, b)| (*a, b.to_string())).collect() };
     assert_eq!(labels("5/2"), owned(&[("simplest", "2.5"), ("mixed number", "2 1/2"), ("fraction", "5/2")]));
     assert_eq!(labels("1/2"), owned(&[("simplest", "0.5"), ("fraction", "1/2")]));
+}
+
+#[test]
+fn numbers_after_values_multiply() {
+    for (text, want) in [
+        ("pi 2", "2π"),
+        ("2 e 3", "6·e"),
+        ("(1 + 2)3", "9"),
+        ("(2 m) 3", "6 m"),
+        ("sqrt(4) 3", "6"),
+        ("3! 2", "12"),
+        ("3² 2", "18"),
+        ("|2 - 4| 3", "6"),
+        ("|2 (1) 3|", "6"),
+        ("e 1 1/2", "3·e/2"),
+        ("1/pi 2", "2/π"),
+        ("2^pi 3", "3·2^π"),
+        ("pi 2 m", "2π m"),
+    ] {
+        assert_eq!(shown(text), want, "{text}");
+    }
+    for text in ["2 3", "6 ft 2 in", "5 km 3", "5 m² 3", "30° 2", "2^3 4", "√2 3"] {
+        assert!(evaluate(text, &Vars::new()).is_err(), "{text}");
+    }
+}
+
+#[test]
+fn units_to_choose_from() {
+    let groups = engine::units::groups();
+    let find = |name: &str| groups.iter().find(|g| g.measures == name).unwrap_or_else(|| panic!("{name}")).units.clone();
+    assert_eq!(find("speed"), ["m/s", "mph", "kn", "km/h"]);
+    assert_eq!(find("acceleration"), ["m/s²"]);
+    assert_eq!(find("force"), ["N", "kN", "mN", "lbf"]);
+    let all: Vec<String> = groups.into_iter().flat_map(|g| g.units).collect();
+    for unit in engine::units::UNITS {
+        assert!(all.iter().any(|u| u.ends_with(unit.symbol)), "{} is missing", unit.symbol);
+    }
+    for (i, unit) in all.iter().enumerate() {
+        assert!(!all[..i].contains(unit), "{unit} is there twice");
+        // The scale for acidity goes first.
+        let text = if unit == "pH" { "pH 3".into() } else { format!("3 {unit}") };
+        assert!(evaluate(&text, &Vars::new()).is_ok(), "{text}");
+    }
+}
+
+#[test]
+fn dividing_by_units_goes_from_left_to_right() {
+    for (text, same) in [
+        ("6/s/s", "6/s^2"),
+        ("6 / s / h", "6/(s h)"),
+        ("6/m/s", "6/(m s)"),
+        ("(6)/s/s", "6/s^2"),
+        ("6/s*m", "6 m/s"),
+        ("6/2/s*m", "3 m/s"),
+        ("6 m/s/s", "6 m/s^2"),
+        ("6/(m/s)", "6 s/m"),
+        ("6/kg K", "6/(kg K)"),
+        ("6/s/2", "3/s"),
+        ("km/h/s", "1 km/(h s)"),
+    ] {
+        let ratio = evaluate(&format!("({text})/({same})"), &Vars::new()).unwrap();
+        assert_eq!(ratio.simplest(), "1", "{text}");
+    }
+    assert!(evaluate("6 /s to /s/s", &Vars::new()).is_err());
+    assert!(evaluate("6/s/s to /s/s", &Vars::new()).is_ok());
+}
+
+#[test]
+fn division_goes_before_a_unit() {
+    let vars = |text: &str| Vars::from([("x".to_string(), evaluate(text, &Vars::new()).unwrap().quantity(0).unwrap())]);
+    let check = |text: &str, same: &str, x: &str| {
+        let ratio = evaluate(&format!("({text})/({same})"), &vars(x)).unwrap_or_else(|e| panic!("{text}: {e}"));
+        assert_eq!(ratio.simplest(), "1", "{text}");
+    };
+    for (text, same) in [
+        ("1/2 m", "(1/2) m"),
+        ("1/2 m/s", "(1/2) (m/s)"),
+        ("-1/2 m/s", "-(1/2) (m/s)"),
+        ("1/2/5 m^2", "(1/10) (m^2)"),
+        ("3 * 1/2 m", "(3/2) m"),
+        ("pi/2 rad", "90°"),
+        ("sqrt(2)/2 m", "(sqrt(2)/2) m"),
+        ("7 mod 4/5 m", "(3/5) m"),
+        ("3 m + 1/2 m", "(7/2) m"),
+        // Once there is a unit, the next goes with the number beside it.
+        ("10 m / 2 s", "5 m/s"),
+        ("1/2 m / 3 s", "(1/6) m/s"),
+        ("60 km * 2 / 5 h", "24 km/h"),
+        ("(10 m) / 2 s", "5 m/s"),
+        ("|10 m| / 2 s", "5 m/s"),
+        ("sqrt(4 m^2) / 2 s", "1 m/s"),
+        ("6/s/2 m", "3/(s m)"),
+        ("1/(2 m)", "0.5 /m"),
+    ] {
+        check(text, same, "1");
+    }
+    // A stored value counts as what it is.
+    check("x / 10 s", "10 m/s", "100 m");
+    check("x / 10 s", "10 s", "100");
+    assert_eq!(evaluate("1/2 °C to K", &Vars::new()).unwrap().simplest(), "273.65 K");
 }
