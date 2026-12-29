@@ -1,17 +1,19 @@
 //! Units, and the dimensions they measure.
 //!
-//! Each unit is an exact multiple of the SI base units for its dimension. The tables are
+//! Each unit is an exact multiple of the base units for its dimension. The tables are
 //! public so that frontends can offer units to choose from.
 
 use crate::expr::{Expr, Q, int};
-use num_bigint::BigInt;
-use num_traits::{One, Signed, Zero};
+use num_traits::{One, Signed, ToPrimitive, Zero};
 use std::fmt;
 
-const BASES: usize = 7;
-const BASE_SYMBOLS: [&str; BASES] = ["m", "kg", "s", "A", "K", "mol", "cd"];
+/// The SI base units, then others that have to be tracked for the same reason: without
+/// them, bytes per second times seconds would be a plain number.
+const BASES: usize = 9;
+const BASE_SYMBOLS: [&str; BASES] = ["m", "kg", "s", "A", "K", "mol", "cd", "rad", "bit"];
+const ANGLE: usize = 7;
 
-/// Exponents of the SI base units, in the order of `BASE_SYMBOLS`. Boxed because the parser
+/// Exponents of the base units, in the order of `BASE_SYMBOLS`. Boxed because the parser
 /// holds several of these for every level of brackets.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Dimension(Box<[Q; BASES]>);
@@ -37,41 +39,66 @@ impl Dimension {
         Dimension(Box::new(std::array::from_fn(|i| &self.0[i] * k)))
     }
 
+    pub(crate) fn angle(&self) -> &Q {
+        &self.0[ANGLE]
+    }
+
+    pub(crate) fn without_angle(&self) -> Dimension {
+        let mut out = self.clone();
+        out.0[ANGLE] = Q::zero();
+        out
+    }
+
+    /// Whether this is a plain number or a power of an angle, which can stand for one.
+    pub(crate) fn is_number(&self) -> bool {
+        self.without_angle().is_none()
+    }
+
     /// What this measures, if there is a common word for it.
     pub fn name(&self) -> Option<&'static str> {
         NAMES.iter().find(|(powers, _)| *self == Dimension::new(*powers)).map(|(_, name)| *name)
     }
 
-    /// The product of SI base units with this dimension.
+    /// The product of base units with this dimension.
     fn base_unit(&self) -> Unit {
         // Masses are usually written first, as in kg·m.
-        let parts = [1, 0, 2, 3, 4, 5, 6].into_iter().filter(|i| !self.0[*i].is_zero());
+        let parts = [1, 0, 2, 3, 4, 5, 6, 7, 8].into_iter().filter(|i| !self.0[*i].is_zero());
         let symbol = |i: usize| Symbol::find(BASE_SYMBOLS[i]).expect("base units are in the table");
         Unit(parts.map(|i| (symbol(i), self.0[i].clone())).collect())
     }
 }
 
+/// The powers for something made only of SI base units.
+const fn si(p: [i64; 7]) -> [i64; BASES] {
+    [p[0], p[1], p[2], p[3], p[4], p[5], p[6], 0, 0]
+}
+
 const NAMES: &[([i64; BASES], &str)] = &[
-    ([1, 0, 0, 0, 0, 0, 0], "a length"),
-    ([0, 1, 0, 0, 0, 0, 0], "a mass"),
-    ([0, 0, 1, 0, 0, 0, 0], "a time"),
-    ([0, 0, 0, 1, 0, 0, 0], "an electric current"),
-    ([0, 0, 0, 0, 1, 0, 0], "a temperature"),
-    ([0, 0, 0, 0, 0, 1, 0], "an amount of substance"),
-    ([0, 0, 0, 0, 0, 0, 1], "a luminous intensity"),
-    ([2, 0, 0, 0, 0, 0, 0], "an area"),
-    ([3, 0, 0, 0, 0, 0, 0], "a volume"),
-    ([1, 0, -1, 0, 0, 0, 0], "a speed"),
-    ([1, 0, -2, 0, 0, 0, 0], "an acceleration"),
-    ([1, 1, -2, 0, 0, 0, 0], "a force"),
-    ([-1, 1, -2, 0, 0, 0, 0], "a pressure"),
-    ([2, 1, -2, 0, 0, 0, 0], "an energy"),
-    ([2, 1, -3, 0, 0, 0, 0], "a power"),
-    ([1, 1, -1, 0, 0, 0, 0], "a momentum"),
-    ([-3, 1, 0, 0, 0, 0, 0], "a density"),
-    ([0, 0, 1, 1, 0, 0, 0], "an electric charge"),
-    ([2, 1, -3, -1, 0, 0, 0], "a voltage"),
-    ([2, 1, -3, -2, 0, 0, 0], "a resistance"),
+    (si([1, 0, 0, 0, 0, 0, 0]), "a length"),
+    (si([0, 1, 0, 0, 0, 0, 0]), "a mass"),
+    (si([0, 0, 1, 0, 0, 0, 0]), "a time"),
+    (si([0, 0, 0, 1, 0, 0, 0]), "an electric current"),
+    (si([0, 0, 0, 0, 1, 0, 0]), "a temperature"),
+    (si([0, 0, 0, 0, 0, 1, 0]), "an amount of substance"),
+    (si([0, 0, 0, 0, 0, 0, 1]), "a luminous intensity"),
+    (si([2, 0, 0, 0, 0, 0, 0]), "an area"),
+    (si([3, 0, 0, 0, 0, 0, 0]), "a volume"),
+    (si([1, 0, -1, 0, 0, 0, 0]), "a speed"),
+    (si([1, 0, -2, 0, 0, 0, 0]), "an acceleration"),
+    (si([1, 1, -2, 0, 0, 0, 0]), "a force"),
+    (si([-1, 1, -2, 0, 0, 0, 0]), "a pressure"),
+    (si([2, 1, -2, 0, 0, 0, 0]), "an energy"),
+    (si([2, 1, -3, 0, 0, 0, 0]), "a power"),
+    (si([1, 1, -1, 0, 0, 0, 0]), "a momentum"),
+    (si([-3, 1, 0, 0, 0, 0, 0]), "a density"),
+    (si([0, 0, 1, 1, 0, 0, 0]), "an electric charge"),
+    (si([2, 1, -3, -1, 0, 0, 0]), "a voltage"),
+    (si([2, 1, -3, -2, 0, 0, 0]), "a resistance"),
+    ([0, 0, 0, 0, 0, 0, 0, 1, 0], "an angle"),
+    ([0, 0, 0, 0, 0, 0, 0, 2, 0], "a solid angle"),
+    ([0, 0, -1, 0, 0, 0, 0, 1, 0], "an angular velocity"),
+    ([0, 0, 0, 0, 0, 0, 0, 0, 1], "an amount of information"),
+    ([0, 0, -1, 0, 0, 0, 0, 0, 1], "a data rate"),
 ];
 
 pub struct Prefix {
@@ -79,10 +106,16 @@ pub struct Prefix {
     pub aliases: &'static [&'static str],
     pub name: &'static str,
     pub power_of_ten: i32,
+    /// And of two, for the prefixes that are only used with bits and bytes.
+    pub power_of_two: i32,
 }
 
 const fn prefix(symbol: &'static str, name: &'static str, power_of_ten: i32) -> Prefix {
-    Prefix { symbol, aliases: &[], name, power_of_ten }
+    Prefix { symbol, aliases: &[], name, power_of_ten, power_of_two: 0 }
+}
+
+const fn binary(symbol: &'static str, name: &'static str, power_of_two: i32) -> Prefix {
+    Prefix { symbol, aliases: &[], name, power_of_ten: 0, power_of_two }
 }
 
 pub const PREFIXES: &[Prefix] = &[
@@ -102,7 +135,7 @@ pub const PREFIXES: &[Prefix] = &[
     prefix("c", "centi", -2),
     prefix("m", "milli", -3),
     // The micro sign, the Greek letter, and what can be typed.
-    Prefix { symbol: "µ", aliases: &["μ", "u"], name: "micro", power_of_ten: -6 },
+    Prefix { symbol: "µ", aliases: &["μ", "u"], name: "micro", power_of_ten: -6, power_of_two: 0 },
     prefix("n", "nano", -9),
     prefix("p", "pico", -12),
     prefix("f", "femto", -15),
@@ -111,6 +144,12 @@ pub const PREFIXES: &[Prefix] = &[
     prefix("y", "yocto", -24),
     prefix("r", "ronto", -27),
     prefix("q", "quecto", -30),
+    binary("Ki", "kibi", 10),
+    binary("Mi", "mebi", 20),
+    binary("Gi", "gibi", 30),
+    binary("Ti", "tebi", 40),
+    binary("Pi", "pebi", 50),
+    binary("Ei", "exbi", 60),
 ];
 
 /// A unit with a name of its own.
@@ -121,20 +160,43 @@ pub struct NamedUnit {
     /// What it measures, where the dimension alone doesn't say: hertz and becquerels are
     /// both one per second. Quantities stated to be of different kinds can't be added.
     pub kind: Option<&'static str>,
-    /// The sizes worth offering as alternatives, by prefix.
+    /// The sizes worth offering as alternatives, by prefix. With none, it still works.
     pub sizes: &'static [&'static str],
+    /// Whether it can have a prefix at all: there are no kilominutes.
+    pub takes_prefixes: bool,
     powers: [i64; BASES],
-    /// Its size is ten to this power, in SI base units.
-    power_of_ten: i32,
+    size: Size,
 }
 
-const fn unit(
-    symbol: &'static str,
-    name: &'static str,
-    powers: [i64; BASES],
-    sizes: &'static [&'static str],
-) -> NamedUnit {
-    NamedUnit { symbol, aliases: &[], name, kind: None, sizes, powers, power_of_ten: 0 }
+/// numerator/denominator · 10^power_of_ten · π^power_of_pi, in base units.
+#[derive(Clone, Copy)]
+struct Size {
+    numerator: i64,
+    denominator: i64,
+    power_of_ten: i32,
+    power_of_pi: i32,
+}
+
+const fn times_ten(numerator: i64, power_of_ten: i32) -> Size {
+    Size { numerator, denominator: 1, power_of_ten, power_of_pi: 0 }
+}
+
+const fn of_pi(numerator: i64, denominator: i64) -> Size {
+    Size { numerator, denominator, power_of_ten: 0, power_of_pi: 1 }
+}
+
+type Sizes = &'static [&'static str];
+
+/// An SI unit, equal to the product of base units.
+const fn unit(symbol: &'static str, name: &'static str, powers: [i64; BASES], sizes: Sizes) -> NamedUnit {
+    let size = times_ten(1, 0);
+    NamedUnit { symbol, aliases: &[], name, kind: None, sizes, takes_prefixes: true, powers, size }
+}
+
+/// A unit from outside the SI, without prefixes.
+const fn other(symbol: &'static str, name: &'static str, powers: [i64; BASES], size: Size) -> NamedUnit {
+    let sizes: Sizes = &[""];
+    NamedUnit { symbol, aliases: &[], name, kind: None, sizes, takes_prefixes: false, powers, size }
 }
 
 impl NamedUnit {
@@ -148,39 +210,135 @@ impl NamedUnit {
         self
     }
 
+    const fn prefixed(mut self, sizes: Sizes) -> NamedUnit {
+        self.takes_prefixes = true;
+        self.sizes = sizes;
+        self
+    }
+
+    /// Accepted, but not offered as an alternative.
+    const fn rare(mut self) -> NamedUnit {
+        self.sizes = &[];
+        self
+    }
+
+    /// Whether this is what a product of SI units should turn into.
+    fn is_coherent(&self) -> bool {
+        let s = self.size;
+        self.kind.is_none() && (s.numerator, s.denominator, s.power_of_ten, s.power_of_pi) == (1, 1, 0, 0)
+    }
+
     pub fn dimension(&self) -> Dimension {
         Dimension::new(self.powers)
     }
 }
 
+const NONE: [i64; BASES] = [0; BASES];
+const LENGTH: [i64; BASES] = si([1, 0, 0, 0, 0, 0, 0]);
+const AREA: [i64; BASES] = si([2, 0, 0, 0, 0, 0, 0]);
+const VOLUME: [i64; BASES] = si([3, 0, 0, 0, 0, 0, 0]);
+const MASS: [i64; BASES] = si([0, 1, 0, 0, 0, 0, 0]);
+const DURATION: [i64; BASES] = si([0, 0, 1, 0, 0, 0, 0]);
+const SPEED: [i64; BASES] = si([1, 0, -1, 0, 0, 0, 0]);
+const FORCE: [i64; BASES] = si([1, 1, -2, 0, 0, 0, 0]);
+const PRESSURE: [i64; BASES] = si([-1, 1, -2, 0, 0, 0, 0]);
+const ENERGY: [i64; BASES] = si([2, 1, -2, 0, 0, 0, 0]);
+const POWER: [i64; BASES] = si([2, 1, -3, 0, 0, 0, 0]);
+const PER_SECOND: [i64; BASES] = si([0, 0, -1, 0, 0, 0, 0]);
+const DOSE: [i64; BASES] = si([2, 0, -2, 0, 0, 0, 0]);
+const PLANE_ANGLE: [i64; BASES] = [0, 0, 0, 0, 0, 0, 0, 1, 0];
+const INFORMATION: [i64; BASES] = [0, 0, 0, 0, 0, 0, 0, 0, 1];
+
+#[rustfmt::skip]
 pub const UNITS: &[NamedUnit] = &[
-    unit("m", "metre", [1, 0, 0, 0, 0, 0, 0], &["", "k", "c", "m", "µ", "n"]),
+    unit("m", "metre", LENGTH, &["", "k", "c", "m", "µ", "n"]),
     // The kilogram is the base unit, so a gram is 10^-3.
-    NamedUnit { power_of_ten: -3, ..unit("g", "gram", [0, 1, 0, 0, 0, 0, 0], &["k", "", "m", "µ"]) },
-    unit("s", "second", [0, 0, 1, 0, 0, 0, 0], &["", "m", "µ", "n"]),
-    unit("A", "ampere", [0, 0, 0, 1, 0, 0, 0], &["", "m", "µ"]),
-    unit("K", "kelvin", [0, 0, 0, 0, 1, 0, 0], &["", "m"]),
-    unit("mol", "mole", [0, 0, 0, 0, 0, 1, 0], &["", "m", "µ"]),
-    unit("cd", "candela", [0, 0, 0, 0, 0, 0, 1], &["", "m"]),
-    unit("N", "newton", [1, 1, -2, 0, 0, 0, 0], &["", "k", "m"]),
-    unit("Pa", "pascal", [-1, 1, -2, 0, 0, 0, 0], &["", "k", "M", "h"]),
-    unit("J", "joule", [2, 1, -2, 0, 0, 0, 0], &["", "k", "M"]),
-    unit("W", "watt", [2, 1, -3, 0, 0, 0, 0], &["", "k", "M", "m"]),
-    unit("C", "coulomb", [0, 0, 1, 1, 0, 0, 0], &["", "m", "µ"]),
-    unit("V", "volt", [2, 1, -3, -1, 0, 0, 0], &["", "k", "m", "µ"]),
-    unit("F", "farad", [-2, -1, 4, 2, 0, 0, 0], &["", "µ", "n", "p"]),
-    unit("Ω", "ohm", [2, 1, -3, -2, 0, 0, 0], &["", "k", "M", "m"]).or(&["Ω", "ohm"]),
-    unit("S", "siemens", [-2, -1, 3, 2, 0, 0, 0], &["", "m", "µ"]),
-    unit("Wb", "weber", [2, 1, -2, -1, 0, 0, 0], &["", "m"]),
-    unit("T", "tesla", [0, 1, -2, -1, 0, 0, 0], &["", "m", "µ"]),
-    unit("H", "henry", [2, 1, -2, -2, 0, 0, 0], &["", "m", "µ"]),
-    unit("Hz", "hertz", [0, 0, -1, 0, 0, 0, 0], &["", "k", "M", "G"]).of("frequency"),
-    unit("Bq", "becquerel", [0, 0, -1, 0, 0, 0, 0], &["", "k", "M"]).of("radioactivity"),
-    unit("Gy", "gray", [2, 0, -2, 0, 0, 0, 0], &["", "m"]).of("absorbed dose"),
-    unit("Sv", "sievert", [2, 0, -2, 0, 0, 0, 0], &["", "m", "µ"]).of("equivalent dose"),
-    unit("lm", "lumen", [0, 0, 0, 0, 0, 0, 1], &[""]).of("luminous flux"),
-    unit("lx", "lux", [-2, 0, 0, 0, 0, 0, 1], &[""]).of("illuminance"),
-    unit("kat", "katal", [0, 0, -1, 0, 0, 1, 0], &["", "m", "µ"]).of("catalytic activity"),
+    NamedUnit { size: times_ten(1, -3), ..unit("g", "gram", MASS, &["k", "", "m", "µ"]) },
+    unit("s", "second", DURATION, &["", "m", "µ", "n"]),
+    unit("A", "ampere", si([0, 0, 0, 1, 0, 0, 0]), &["", "m", "µ"]),
+    unit("K", "kelvin", si([0, 0, 0, 0, 1, 0, 0]), &["", "m"]),
+    unit("mol", "mole", si([0, 0, 0, 0, 0, 1, 0]), &["", "m", "µ"]),
+    unit("cd", "candela", si([0, 0, 0, 0, 0, 0, 1]), &["", "m"]),
+    unit("rad", "radian", PLANE_ANGLE, &["", "m"]),
+    unit("bit", "bit", INFORMATION, &["", "k", "M", "G"]),
+    unit("N", "newton", FORCE, &["", "k", "m"]),
+    unit("Pa", "pascal", PRESSURE, &["", "k", "M", "h"]),
+    unit("J", "joule", ENERGY, &["", "k", "M"]),
+    unit("W", "watt", POWER, &["", "k", "M", "m"]),
+    unit("C", "coulomb", si([0, 0, 1, 1, 0, 0, 0]), &["", "m", "µ"]),
+    unit("V", "volt", si([2, 1, -3, -1, 0, 0, 0]), &["", "k", "m", "µ"]),
+    unit("F", "farad", si([-2, -1, 4, 2, 0, 0, 0]), &["", "µ", "n", "p"]),
+    unit("Ω", "ohm", si([2, 1, -3, -2, 0, 0, 0]), &["", "k", "M", "m"]).or(&["\u{2126}", "ohm"]),
+    unit("S", "siemens", si([-2, -1, 3, 2, 0, 0, 0]), &["", "m", "µ"]),
+    unit("Wb", "weber", si([2, 1, -2, -1, 0, 0, 0]), &["", "m"]),
+    unit("T", "tesla", si([0, 1, -2, -1, 0, 0, 0]), &["", "m", "µ"]),
+    unit("H", "henry", si([2, 1, -2, -2, 0, 0, 0]), &["", "m", "µ"]),
+    unit("sr", "steradian", [0, 0, 0, 0, 0, 0, 0, 2, 0], &["", "m"]),
+    unit("lm", "lumen", [0, 0, 0, 0, 0, 0, 1, 2, 0], &["", "k"]),
+    unit("lx", "lux", [-2, 0, 0, 0, 0, 0, 1, 2, 0], &["", "k"]),
+    unit("Hz", "hertz", PER_SECOND, &["", "k", "M", "G"]).of(FREQUENCY),
+    unit("Bq", "becquerel", PER_SECOND, &["", "k", "M"]).of("radioactivity"),
+    unit("Gy", "gray", DOSE, &["", "m"]).of("absorbed dose"),
+    unit("Sv", "sievert", DOSE, &["", "m", "µ"]).of("equivalent dose"),
+    unit("kat", "katal", si([0, 0, -1, 0, 0, 1, 0]), &["", "m", "µ"]).of("catalytic activity"),
+
+    other("%", "percent", NONE, times_ten(1, -2)),
+    other("ppm", "parts per million", NONE, times_ten(1, -6)),
+    other("°", "degree", PLANE_ANGLE, of_pi(1, 180)).or(&["deg"]),
+    other("turn", "turn", PLANE_ANGLE, of_pi(2, 1)).or(&["rev"]),
+    other("arcmin", "minute of arc", PLANE_ANGLE, of_pi(1, 10_800)),
+    other("arcsec", "second of arc", PLANE_ANGLE, of_pi(1, 648_000)),
+    other("gon", "gradian", PLANE_ANGLE, of_pi(1, 200)).or(&["grad"]).rare(),
+    other("rpm", "revolution per minute", [0, 0, -1, 0, 0, 0, 0, 1, 0], of_pi(1, 30)),
+    other("B", "byte", INFORMATION, times_ten(8, 0)).or(&["byte"]).prefixed(&["", "k", "M", "G", "Ki", "Mi", "Gi"]),
+
+    other("min", "minute", DURATION, times_ten(60, 0)),
+    other("h", "hour", DURATION, times_ten(3_600, 0)).or(&["hr"]),
+    other("d", "day", DURATION, times_ten(86_400, 0)).or(&["day"]),
+    other("week", "week", DURATION, times_ten(604_800, 0)),
+    other("yr", "year of 365.25 days", DURATION, times_ten(31_557_600, 0)).or(&["year"]),
+    other("in", "inch", LENGTH, times_ten(254, -4)).or(&["inch"]),
+    other("ft", "foot", LENGTH, times_ten(3_048, -4)),
+    other("yd", "yard", LENGTH, times_ten(9_144, -4)),
+    other("mi", "mile", LENGTH, times_ten(1_609_344, -3)).or(&["mile"]),
+    other("nmi", "nautical mile", LENGTH, times_ten(1_852, 0)).rare(),
+    other("au", "astronomical unit", LENGTH, times_ten(149_597_870_700, 0)).rare(),
+    other("ly", "light year", LENGTH, times_ten(9_460_730_472_580_800, 0)).rare(),
+    other("Å", "angstrom", LENGTH, times_ten(1, -10)).or(&["\u{212b}", "angstrom"]).rare(),
+    other("ha", "hectare", AREA, times_ten(10_000, 0)),
+    other("acre", "acre", AREA, times_ten(40_468_564_224, -7)),
+    other("L", "litre", VOLUME, times_ten(1, -3)).or(&["l"]).prefixed(&["", "m"]),
+    other("gal_uk", "UK gallon", VOLUME, times_ten(454_609, -8)),
+    other("gal_us", "US gallon", VOLUME, times_ten(3_785_411_784, -12)),
+    other("pt_uk", "UK pint", VOLUME, times_ten(56_826_125, -11)),
+    other("pt_us", "US pint", VOLUME, times_ten(473_176_473, -12)),
+    other("t", "tonne", MASS, times_ten(1_000, 0)).prefixed(&[""]),
+    other("lb", "pound", MASS, times_ten(45_359_237, -8)),
+    other("oz", "ounce", MASS, times_ten(28_349_523_125, -12)),
+    other("st", "stone", MASS, times_ten(635_029_318, -8)),
+    other("mph", "mile per hour", SPEED, times_ten(44_704, -5)),
+    other("kn", "knot", SPEED, Size { denominator: 3_600, ..times_ten(1_852, 0) }),
+    other("lbf", "pound-force", FORCE, times_ten(44_482_216_152_605, -13)),
+    other("bar", "bar", PRESSURE, times_ten(100_000, 0)).prefixed(&["", "m"]),
+    other("atm", "atmosphere", PRESSURE, times_ten(101_325, 0)),
+    other("psi", "pound per square inch", PRESSURE, Size { denominator: 64_516, ..times_ten(44_482_216_152_605, -5) }),
+    other("mmHg", "millimetre of mercury", PRESSURE, times_ten(133_322_387_415, -9)).rare(),
+    other("Wh", "watt-hour", ENERGY, times_ten(3_600, 0)).prefixed(&["k"]),
+    other("cal", "calorie", ENERGY, times_ten(4_184, -3)).prefixed(&["", "k"]),
+    other("eV", "electronvolt", ENERGY, times_ten(1_602_176_634, -28)).prefixed(&[""]),
+    other("hp", "horsepower", POWER, times_ten(74_569_987_158_227_022, -14)),
+];
+
+pub(crate) const FREQUENCY: &str = "frequency";
+
+/// Combinations that are often wanted but have no name of their own.
+const COMPOUNDS: &[&[(&str, i64)]] = &[
+    &[("km", 1), ("h", -1)],
+    &[("g", 1), ("cm", -3)],
+    &[("N", 1), ("m", 1)],
+    &[("°", 1), ("s", -1)],
+    &[("Mbit", 1), ("s", -1)],
+    &[("MB", 1), ("s", -1)],
 ];
 
 /// A named unit with a prefix, such as km.
@@ -193,19 +351,27 @@ struct Symbol {
 impl Symbol {
     fn find(text: &str) -> Option<Symbol> {
         let named = |text: &str| UNITS.iter().find(|u| u.symbol == text || u.aliases.contains(&text));
-        // A unit's own name wins, so that cd is a candela and not a hundredth of a day.
+        // A unit's own name wins, so that ft is a foot and not a femtotonne.
         if let Some(unit) = named(text) {
             return Some(Symbol { prefix: None, unit });
         }
         PREFIXES.iter().find_map(|p| {
             let mut spellings = p.aliases.iter().chain([&p.symbol]);
             let unit = spellings.find_map(|s| named(text.strip_prefix(s)?))?;
+            let allowed = unit.takes_prefixes && (p.power_of_two == 0 || unit.powers == INFORMATION);
+            allowed.then_some(())?;
             Some(Symbol { prefix: Some(p), unit })
         })
     }
 
+    /// Its size without the powers of ten and π.
+    fn ratio(&self) -> Q {
+        let two = self.prefix.map_or(0, |p| p.power_of_two);
+        Q::new(self.unit.size.numerator.into(), self.unit.size.denominator.into()) * int(1i64 << two)
+    }
+
     fn power_of_ten(&self) -> i32 {
-        self.unit.power_of_ten + self.prefix.map_or(0, |p| p.power_of_ten)
+        self.unit.size.power_of_ten + self.prefix.map_or(0, |p| p.power_of_ten)
     }
 
     fn text(&self) -> String {
@@ -219,6 +385,9 @@ pub fn describe(symbol: &str) -> Option<String> {
     Some(format!("{}{}", s.prefix.map_or("", |p| p.name), s.unit.name))
 }
 
+/// The highest power of a unit, and the largest denominator of one.
+const MAX_POWER: i64 = 1_000;
+
 /// A product of powers of named units, such as km/s². With none, it is a plain number.
 #[derive(Clone)]
 pub struct Unit(Vec<(Symbol, Q)>);
@@ -230,6 +399,11 @@ impl Unit {
 
     pub fn named(symbol: &str) -> Option<Unit> {
         Some(Unit(vec![(Symbol::find(symbol)?, Q::one())]))
+    }
+
+    fn compound(parts: &[(&str, i64)]) -> Unit {
+        let symbol = |s| Symbol::find(s).expect("compounds are made of units in the table");
+        Unit(parts.iter().map(|(s, e)| (symbol(s), int(*e))).collect())
     }
 
     pub fn is_none(&self) -> bool {
@@ -247,15 +421,32 @@ impl Unit {
         }
     }
 
-    /// The size of one of these, in SI base units.
+    /// The size of one of these, in base units.
     pub(crate) fn scale(&self) -> Expr {
-        let power = self.0.iter().map(|(s, e)| int(s.power_of_ten() as i64) * e).sum::<Q>();
-        if power.is_integer()
-            && let Ok(n) = i32::try_from(power.to_integer())
-        {
-            return Expr::Num(Q::from_integer(BigInt::from(10)).pow(n));
+        let total = |f: &dyn Fn(&Symbol) -> i32| self.0.iter().map(|(s, e)| int(f(s) as i64) * e).sum::<Q>();
+        let mut number = Q::one();
+        let mut rest = vec![];
+        let mut include = |x: Q, e: &Q| match e.to_integer().to_i32().filter(|_| e.is_integer()) {
+            Some(n) => number *= x.pow(n),
+            None if !x.is_one() => rest.push(Expr::Num(x).powq(e.clone())),
+            None => {}
+        };
+        self.0.iter().for_each(|(s, e)| include(s.ratio(), e));
+        include(int(10), &total(&|s| s.power_of_ten()));
+        let pi = total(&|s| s.unit.size.power_of_pi);
+        if !pi.is_zero() {
+            rest.push(Expr::Pi.powq(pi));
         }
-        Expr::int(10).powq(power)
+        if rest.is_empty() {
+            return Expr::Num(number);
+        }
+        rest.insert(0, Expr::Num(number));
+        Expr::Mul(rest)
+    }
+
+    /// Whether its powers are small enough to work with.
+    pub(crate) fn is_reasonable(&self) -> bool {
+        self.0.iter().all(|(_, e)| e.numer().abs() <= MAX_POWER.into() && *e.denom() <= MAX_POWER.into())
     }
 
     /// Multiplies without joining different prefixes, as when a unit is written out.
@@ -270,12 +461,12 @@ impl Unit {
         self
     }
 
-    /// The unit to show a product in. Lengths in km and m are joined into the first of the
+    /// The unit to show a product in. Lengths in km and ft are joined into the first of the
     /// two, and a combination that has a name of its own takes it: kg·m/s² is N.
     pub(crate) fn times(&self, o: &Unit) -> Unit {
         let mut out: Vec<(Symbol, Q)> = vec![];
         for (s, e) in self.0.iter().chain(&o.0) {
-            match out.iter_mut().find(|(t, _)| t.unit.symbol == s.unit.symbol) {
+            match out.iter_mut().find(|(t, _)| t.unit.powers == s.unit.powers && t.unit.kind == s.unit.kind) {
                 Some((_, total)) => *total += e,
                 None => out.push((*s, e.clone())),
             }
@@ -293,7 +484,7 @@ impl Unit {
         if base.0.len() == 1 && base.0[0].1.is_one() {
             return base;
         }
-        let named = UNITS.iter().find(|u| u.kind.is_none() && u.dimension() == dimension);
+        let named = UNITS.iter().find(|u| u.is_coherent() && u.dimension() == dimension);
         if let Some(unit) = named {
             return Unit(vec![(Symbol { prefix: None, unit }, Q::one())]);
         }
@@ -302,12 +493,17 @@ impl Unit {
         if !whole(&out) && whole(&base) { base } else { out }
     }
 
-    /// This unit, then others for the same dimension: those with names, the SI base units,
+    /// This unit, then others for the same dimension: those with names, the base units,
     /// and last those that only measure some particular kind of thing.
     pub(crate) fn alternatives(&self) -> Vec<Unit> {
         let dimension = self.dimension();
         let mut out = vec![self.clone()];
         if dimension.is_none() {
+            if !self.is_none() {
+                out.extend(["%", "ppm"].into_iter().filter_map(Unit::named));
+                out.push(Unit::none());
+                out.dedup();
+            }
             return out;
         }
         let sizes = |u: &'static NamedUnit, e: Q| {
@@ -322,6 +518,7 @@ impl Unit {
         let of_kind = |u: &&NamedUnit| u.kind == self.kind();
         out.extend(matching(true).filter(of_kind).flat_map(|u| sizes(u, Q::one())));
         out.extend(matching(false).flat_map(|u| sizes(u, Q::one())));
+        out.extend(COMPOUNDS.iter().map(|c| Unit::compound(c)).filter(|u| u.dimension() == dimension));
         let base = dimension.base_unit();
         if let [(s, e)] = &base.0[..]
             && !e.is_one()
@@ -331,6 +528,16 @@ impl Unit {
         }
         out.push(base);
         out.extend(matching(true).filter(|u| !of_kind(u)).flat_map(|u| sizes(u, Q::one())));
+        // Radians can be left out of a larger unit, or put in to turn hertz into rad/s.
+        let turning = Unit::compound(&[("rad", 1), ("s", -1)]);
+        if self.kind() == Some(FREQUENCY) {
+            out.extend(Unit::named("rpm"));
+            out.push(turning);
+        } else if dimension == turning.dimension() {
+            out.extend(UNITS.iter().filter(|u| u.kind == Some(FREQUENCY)).flat_map(|u| sizes(u, Q::one())));
+        } else if !dimension.angle().is_zero() && !dimension.is_number() {
+            out.push(dimension.without_angle().base_unit());
+        }
         let mut seen = vec![];
         out.retain(|u| {
             let text = u.to_string();

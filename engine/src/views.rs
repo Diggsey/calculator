@@ -29,7 +29,8 @@ impl View {
             let exact = !["decimal", "mixed number", "repeating decimal"].contains(&self.label);
             // A unit binds to the number before it, so 1/2 m would be 1/(2 m).
             let number = if exact && splits(&self.number) { format!("({})", self.number) } else { self.number.clone() };
-            self.text = format!("{number} {unit}");
+            let space = if unit.starts_with(['°', '%']) { "" } else { " " };
+            self.text = format!("{number}{space}{unit}");
             self.unit = unit.into();
         }
         self

@@ -101,7 +101,7 @@ impl Answer {
         if let Some(forms) = forms.get() {
             return Ok(forms);
         }
-        let new = Shown::new(&self.quantity.number(unit))?;
+        let new = Shown::new(&self.quantity.clone().to(unit.clone())?.number(unit))?;
         Ok(forms.get_or_init(|| new))
     }
 

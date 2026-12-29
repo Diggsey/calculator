@@ -143,7 +143,7 @@ fn run(seed: u64) {
             let shown: f64 = shown.trim_end_matches('…').parse().unwrap();
             (shown - approx).abs() <= 1e-6 * approx.abs().max(1.0)
         };
-        let decimal = &views.last().unwrap().text;
+        let decimal = &views.last().unwrap().number;
         // Skip values f64 can't judge, and text that isn't a plain decimal.
         let plain = decimal.trim_end_matches('…').parse::<f64>().is_ok();
         if approx.is_finite() && approx.abs() < 1e9 && plain {
@@ -151,11 +151,11 @@ fn run(seed: u64) {
             compared += 1;
         }
         for v in views.iter().filter(|v| !["mixed number", "repeating decimal", "decimal"].contains(&v.label)) {
-            let again = evaluate(&v.text, &Vars::new())
-                .unwrap_or_else(|e| panic!("{text}: can't read back {}: {e}", v.text));
-            let shown = again.views(12).pop().unwrap().text;
+            let again = evaluate(&v.number, &Vars::new())
+                .unwrap_or_else(|e| panic!("{text}: can't read back {}: {e}", v.number));
+            let shown = again.views(12).pop().unwrap().number;
             if plain && decimal.contains('…') {
-                assert_eq!(&shown, decimal, "{text}: {} reads back differently", v.text);
+                assert_eq!(&shown, decimal, "{text}: {} reads back differently", v.number);
             }
         }
     }
@@ -208,7 +208,7 @@ fn inverse_functions() {
         let ((x, a), (y, b)) = (pick(&mut r), pick(&mut r));
         let shown = |text: &str| -> f64 {
             let answer = evaluate(text, &Vars::new()).unwrap_or_else(|e| panic!("{text}: {e}"));
-            let last = answer.views(12).pop().unwrap().text;
+            let last = answer.views(12).pop().unwrap().number;
             last.trim_end_matches('…').parse().unwrap_or_else(|_| evaluate(&last, &Vars::new()).map_or(f64::NAN, |_| 0.0))
         };
         let close = |text: &str, right: f64| {

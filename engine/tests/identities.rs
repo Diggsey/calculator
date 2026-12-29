@@ -7,12 +7,13 @@ const HIDDEN_ZERO: &str = "root((pi^11 - 11pi^9 + 44pi^7 - 77pi^5 + 55pi^3 - 11p
      + root((pi^11 - 11pi^9 + 44pi^7 - 77pi^5 + 55pi^3 - 11pi \
        - sqrt((pi^11 - 11pi^9 + 44pi^7 - 77pi^5 + 55pi^3 - 11pi)^2 - 4))/2, 11) - pi";
 
+/// Without any unit: these are about numbers, and angles are in radians.
 fn simplest(text: &str) -> String {
-    evaluate(text, &Vars::new()).unwrap_or_else(|e| panic!("{text}: {e}")).simplest().to_string()
+    evaluate(text, &Vars::new()).unwrap_or_else(|e| panic!("{text}: {e}")).views(12).swap_remove(0).number
 }
 
 fn views(text: &str) -> Vec<String> {
-    evaluate(text, &Vars::new()).unwrap().views(12).into_iter().map(|v| v.text).collect()
+    evaluate(text, &Vars::new()).unwrap().views(12).into_iter().map(|v| v.number).collect()
 }
 
 fn check(cases: &[(&str, &str)]) {
@@ -652,7 +653,7 @@ fn factorials_and_percentages() {
         ("√4!", "2√6"),
         ("(3!)!", "720"),
         ("(sin(1)^2 + cos(1)^2 + 2)!", "6"),
-        ("20%", "1/5"),
+        ("20%", "20"),
         ("50 + 10%", "501/10"),
         ("20% * 50", "10"),
         ("4^50%", "2"),

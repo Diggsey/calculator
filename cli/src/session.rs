@@ -3,6 +3,8 @@
 use engine::{Answer, Error, Vars, View};
 
 const MAX_DIGITS: usize = 1000;
+const SIMPLEST: &str = "simplest";
+const DECIMAL: &str = "decimal";
 
 pub struct Session {
     vars: Vars,
@@ -12,6 +14,9 @@ pub struct Session {
     answer: Option<Answer>,
     views: Vec<View>,
     current: usize,
+    /// The label of the form last chosen. Not every unit has every form, so this can differ
+    /// from the one shown.
+    wanted: &'static str,
     /// Which of the answer's units is shown.
     unit: usize,
     message: Option<String>,
@@ -26,6 +31,7 @@ impl Session {
             answer: None,
             views: vec![],
             current: 0,
+            wanted: SIMPLEST,
             unit: 0,
             message: None,
         }
@@ -57,15 +63,22 @@ impl Session {
         self.views = answer.views(self.shown);
         self.answer = Some(answer);
         self.current = 0;
+        self.wanted = SIMPLEST;
         self.unit = 0;
         Ok(())
     }
 
-    /// The answer's simplest form in each unit other than the one shown.
+    /// The answer in each unit other than the one shown: its simplest form, and its decimal
+    /// if that is different.
     pub fn other_units(&self) -> Vec<String> {
         let Some(answer) = &self.answer else { return vec![] };
         let others = (0..answer.units().len()).filter(|i| *i != self.unit);
-        others.filter_map(|i| Some(answer.views_in(i, self.shown).ok()?.swap_remove(0).text)).collect()
+        let line = |i| {
+            let views = answer.views_in(i, self.shown).ok()?;
+            let decimal = views.iter().find(|v| v.label == DECIMAL);
+            Some(decimal.map_or(views[0].text.clone(), |d| format!("{} = {}", views[0].text, d.text)))
+        };
+        others.filter_map(line).collect()
     }
 
     pub fn next_unit(&mut self) {
@@ -87,8 +100,8 @@ impl Session {
             Some((unit, answer.views_in(unit, self.shown).ok()?, answer.quantity(unit).ok()?))
         });
         let Some((unit, views, value)) = found else { return };
-        let label = self.views[self.current].label;
-        self.current = views.iter().position(|v| v.label == label).unwrap_or(0);
+        // With no decimal of its own, the simplest form is a whole number, so it is one.
+        self.current = views.iter().position(|v| v.label == self.wanted).unwrap_or(0);
         (self.unit, self.views) = (unit, views);
         // Carry on from what is on screen.
         self.vars.insert("ans".into(), value);
@@ -105,6 +118,7 @@ impl Session {
     fn step(&mut self, by: usize) {
         if !self.views.is_empty() {
             self.current = (self.current + by) % self.views.len();
+            self.wanted = self.views[self.current].label;
         }
     }
 
@@ -114,7 +128,8 @@ impl Session {
         self.shown = (self.shown * 2).min(MAX_DIGITS);
         let Ok(views) = answer.views_in(self.unit, self.shown) else { return };
         self.views = views;
-        self.current = self.views.iter().position(|v| v.label == "decimal").unwrap_or(0);
+        self.current = self.views.iter().position(|v| v.label == DECIMAL).unwrap_or(0);
+        self.wanted = DECIMAL;
     }
 
     pub fn show(&mut self, message: &str) {
@@ -221,5 +236,21 @@ mod tests {
         s.next_unit();
         assert_eq!(s.status().unwrap(), "= 5   [simplest 1/1]");
         assert!(s.enter("m = 3").is_err());
+    }
+    #[test]
+    fn a_decimal_can_always_be_seen() {
+        let mut s = Session::new(12);
+        s.enter("1500 m to km").unwrap();
+        s.previous();
+        assert!(s.status().unwrap().starts_with("= 1.5 km "));
+        let count = s.answer.as_ref().unwrap().units().len();
+        for _ in 0..count {
+            // Whole numbers of metres come between fractions of miles and kilometres.
+            s.next_unit();
+            assert!(!s.views[s.current].number.contains('/'), "{:?}", s.status());
+        }
+        assert!(s.status().unwrap().starts_with("= 1.5 km "));
+        assert!(s.other_units().iter().all(|line| !line.contains('(') || line.contains(" = ")));
+        assert!(s.other_units().contains(&"1500 m".into()));
     }
 }

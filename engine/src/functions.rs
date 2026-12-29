@@ -96,7 +96,6 @@ pub const CONSTANTS: &[Constant] = &[
     Constant { name: "tau", aliases: &["τ"], about: "2 pi", value: || Expr::Mul(vec![Expr::int(2), Expr::Pi]) },
     Constant { name: "e", aliases: &[], about: "base of natural logarithms", value: || Expr::E },
     Constant { name: "phi", aliases: &["φ"], about: "golden ratio, (1 + sqrt(5))/2", value: golden_ratio },
-    Constant { name: "deg", aliases: &[], about: "one degree in radians, as in 30 deg", value: degree },
 ];
 
 pub(crate) fn function(name: &str) -> Option<&'static Function> {
@@ -111,14 +110,14 @@ impl Function {
     /// Applies it to quantities, working out what the result measures.
     pub(crate) fn apply(&self, arguments: &[Quantity]) -> Res<Quantity> {
         let values: Vec<Expr> = arguments.iter().map(|x| x.value.clone()).collect();
-        if arguments.iter().all(Quantity::is_plain) {
+        if arguments.iter().all(|x| x.is_plain() && x.unit.is_none()) && !self.gives_angle() {
             return Ok(self.build(&values)?.into());
         }
         let first = arguments[0].clone();
         match self.name {
             "sqrt" => first.power(&Expr::Num(ratio(1, 2)).into()),
             "cbrt" => first.power(&Expr::Num(ratio(1, 3)).into()),
-            "root" if arguments.len() == 2 => first.power(&arguments[1].clone().inverse()),
+            "root" if arguments.len() == 2 => first.power(&arguments[1].clone().inverse()?),
             "abs" | "min" | "max" => Quantity::alike(arguments, "compare", self.build(&values)?),
             "sign" => Ok(self.build(&values)?.into()),
             "mod" if arguments.len() == 2 => first.remainder(arguments[1].clone()),
@@ -127,12 +126,18 @@ impl Function {
                 Err(Error::Units(message))
             }
             _ => {
+                let accepts = if ["sin", "cos", "tan"].contains(&self.name) { " or an angle" } else { "" };
                 for x in arguments {
-                    x.plain(&format!("{} needs a plain number", self.name))?;
+                    x.plain(&format!("{} needs a plain number{accepts}", self.name))?;
                 }
-                Ok(self.build(&values)?.into())
+                let value = self.build(&values)?;
+                Ok(if self.gives_angle() { Quantity::angle(value) } else { value.into() })
             }
         }
+    }
+
+    fn gives_angle(&self) -> bool {
+        ["asin", "acos", "atan"].contains(&self.name)
     }
 
     fn build(&self, arguments: &[Expr]) -> Res<Expr> {
@@ -155,10 +160,6 @@ fn call(f: Func, a: &[Expr]) -> Res<Expr> {
 
 fn inverse(x: &Expr) -> Expr {
     x.clone().powq(int(-1))
-}
-
-pub(crate) fn degree() -> Expr {
-    Expr::Mul(vec![Expr::Num(ratio(1, 180)), Expr::Pi])
 }
 
 fn golden_ratio() -> Expr {

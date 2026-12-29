@@ -25,8 +25,8 @@ Tab / Shift+Tab  next / previous form      Alt+M   more digits
 Alt+U / Alt+Shift+U  next / previous unit  Ctrl+D  quit";
 const SYNTAX: &str = "\
 Operators  + - * / ^ ! % mod |x| and implied products such as 2pi
-Angles     are in radians, or write sin(30 deg) or sin(30°)
-Units      5 km, 3 m/s^2, 10 kg m to g cm; SI units with any SI prefix
+Angles     plain numbers are radians; or sin(30°), sin(30 deg), asin(1/2) to deg
+Units      5 km, 3 m/s^2, 60 mph to km/h, 20% to ppm; any SI prefix works
 Names      x = 3/4 stores a value; ans is the last answer";
 
 /// A heading, then as many names as fit on each line.

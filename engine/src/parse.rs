@@ -97,6 +97,11 @@ fn tokens(text: &str) -> Result<Vec<Token>, Error> {
         } else if c == '*' && chars.get(i + 1) == Some(&'*') {
             out.push(Token::Op('^'));
             i += 2;
+        } else if c == '°' {
+            // °C is a unit of its own, not degrees times coulombs.
+            let scale = chars.get(i + 1).filter(|c| matches!(c, 'C' | 'F'));
+            out.push(Token::Name(format!("°{}", scale.map_or(String::new(), char::to_string))));
+            i += 1 + scale.is_some() as usize;
         } else if c == 'π' {
             out.push(Token::Name("pi".into()));
             i += 1;
@@ -113,7 +118,7 @@ fn tokens(text: &str) -> Result<Vec<Token>, Error> {
                 '×' | '·' => '*',
                 '÷' => '/',
                 '−' => '-',
-                '+' | '-' | '*' | '/' | '^' | '(' | ')' | ',' | '√' | '!' | '%' | '°' | '|' => c,
+                '+' | '-' | '*' | '/' | '^' | '(' | ')' | ',' | '√' | '!' | '%' | '|' => c,
                 _ => return error(format!("unexpected '{c}'")),
             }));
             i += 1;
@@ -167,7 +172,9 @@ impl Parser<'_> {
             if self.tokens.get(self.at) == Some(&Token::Num(int(1))) {
                 self.at += 1;
             }
-            let unit = if self.eat('/') { self.unit()?.map(|u| u.power(&int(-1))) } else { self.unit()? };
+            let unit = if self.eat('%') {
+                Unit::named("%")
+            } else if self.eat('/') { self.unit()?.map(|u| u.power(&int(-1))) } else { self.unit()? };
             match unit {
                 Some(unit) => x = x.to(unit)?,
                 None => return error("'to' needs a unit after it, as in 5 km to m"),
@@ -209,6 +216,12 @@ impl Parser<'_> {
     fn unit_factor(&mut self) -> Result<Option<Unit>, Error> {
         let from = self.at;
         let unit = match self.tokens.get(self.at) {
+            // min is a function if there is a bracket after it.
+            Some(Token::Name(name))
+                if functions::function(name).is_some() && self.tokens.get(self.at + 1) == Some(&Token::Op('(')) =>
+            {
+                None
+            }
             Some(Token::Name(name)) => Unit::named(name),
             Some(Token::Op('(')) => {
                 self.at += 1;
@@ -224,9 +237,17 @@ impl Parser<'_> {
             return Ok(None);
         };
         self.at += 1;
-        if let Some(Token::Raised(n)) = self.tokens.get(self.at) {
+        let next = self.tokens.get(self.at);
+        // Not an inch multiplied by a metre.
+        if self.tokens.get(from) == Some(&Token::Name("in".into()))
+            && matches!(next, Some(Token::Name(name)) if name != "to")
+        {
+            return error("'in' means inches; use 'to' to convert, as in 5 km to m");
+        }
+        if let Some(Token::Raised(n)) = next {
+            let unit = unit.power(&int(*n));
             self.at += 1;
-            return Ok(Some(unit.power(&int(*n))));
+            return if unit.is_reasonable() { Ok(Some(unit)) } else { Err(Error::TooLarge) };
         }
         if !self.eat('^') {
             return Ok(Some(unit));
@@ -234,7 +255,7 @@ impl Parser<'_> {
         let k = self.exponent()?;
         let k = crate::canon::canon(k.plain("a power has to be a plain number")?)?;
         match k.as_num() {
-            Some(k) => Ok(Some(unit.power(&k))),
+            Some(k) => Some(unit.power(&k)).filter(Unit::is_reasonable).ok_or(Error::TooLarge).map(Some),
             None => Err(Error::Units("a unit can only be raised to a fraction or whole number".into())),
         }
     }
@@ -273,7 +294,7 @@ impl Parser<'_> {
             if self.eat('*') {
                 factors.push(self.unary()?);
             } else if self.eat('/') {
-                factors.push(self.unary()?.inverse());
+                factors.push(self.unary()?.inverse()?);
             } else if self.tokens.get(self.at) == Some(&Token::Name("mod".into())) {
                 self.at += 1;
                 let left = Quantity::product(std::mem::take(&mut factors));
@@ -317,13 +338,13 @@ impl Parser<'_> {
         if !self.in_exponent
             && let Some(unit) = self.unit()?
         {
-            x = Quantity::product(vec![x, Quantity::new(Expr::int(1), unit)]);
+            x = x.measured_in(unit);
         }
         self.depth -= 1;
         Ok(x)
     }
 
-    /// A value with any `!`, `%`, `°` or raised power after it.
+    /// A value with any `!`, `%` or raised power after it.
     fn postfix(&mut self) -> Result<Quantity, Error> {
         let mut x = self.atom()?;
         loop {
@@ -334,12 +355,12 @@ impl Parser<'_> {
                 x = functions::factorial(x.plain("factorials need a whole number")?)?.into();
             } else if self.eat('%') {
                 // Someone writing 7 % (3) may well want a remainder.
-                if matches!(self.tokens.get(self.at), Some(Token::Name(_) | Token::Num(_) | Token::Op('(' | '√'))) {
+                let next = self.tokens.get(self.at);
+                let operator = matches!(next, Some(Token::Name(name)) if name == "to" || name == "mod");
+                if !operator && matches!(next, Some(Token::Name(_) | Token::Num(_) | Token::Op('(' | '√'))) {
                     return error("% means percent, as in 20% * 50; for a remainder, write 7 mod 3");
                 }
-                x = Quantity::product(vec![Expr::Num(ratio(1, 100)).into(), x]);
-            } else if self.eat('°') {
-                x = Quantity::product(vec![x, functions::degree().into()]);
+                x = x.measured_in(Unit::named("%").expect("% is in the table"));
             } else if let Some(Token::Raised(n)) = self.tokens.get(self.at) {
                 x = x.power(&Expr::int(*n).into())?;
                 self.at += 1;
@@ -379,7 +400,8 @@ impl Parser<'_> {
     }
 
     fn name(&mut self, name: &str) -> Result<Quantity, Error> {
-        if let Some(f) = functions::function(name) {
+        let is_call = self.tokens.get(self.at) == Some(&Token::Op('('));
+        if let Some(f) = functions::function(name).filter(|_| is_call || Unit::named(name).is_none()) {
             if !self.eat('(') {
                 return error(format!("{name} needs brackets, as in {}", f.usage));
             }

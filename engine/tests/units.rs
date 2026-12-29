@@ -190,3 +190,137 @@ fn small_and_large_decimals_that_end() {
         assert_eq!(decimal(text), want, "{text}");
     }
 }
+
+#[test]
+fn angles() {
+    check(&[
+        ("asin(1/2)", "(π/6) rad"),
+        ("asin(1/2) to deg", "30°"),
+        ("sin(asin(1/3))", "1/3"),
+        ("180° + pi rad", "360°"),
+        ("180° + pi", "360°"),
+        ("pi + 180°", "360°"),
+        ("400° mod 360°", "40°"),
+        // An angle stands for a number wherever one is needed.
+        ("ln(asin(1/2))", "ln(π/6)"),
+        ("ln(30°)", "ln(π/6)"),
+        ("2^(1 rad)", "2"),
+        ("sqrt(4 rad^2)", "2 rad"),
+        ("180° / (1 turn)", "1/2"),
+        ("cos(60°) m", "(1/2) m"),
+        // In a larger unit, radians stay until they are taken out.
+        ("2 m * 3 rad", "6 m·rad"),
+        ("2 m * 3 rad to m", "6 m"),
+        ("6 m to m rad", "6 m·rad"),
+        ("5 N m / (1 rad) to J", "5 J"),
+        ("4 rad / 2 s", "2 rad/s"),
+        ("1 cd * 2 sr", "2 lm"),
+    ]);
+}
+
+#[test]
+fn cycles_are_turns() {
+    check(&[
+        ("1 Hz to rad/s", "2π rad/s"),
+        ("5 Hz to rpm", "300 rpm"),
+        ("60 rpm to Hz", "1 Hz"),
+        ("2pi rad/s to Hz", "1 Hz"),
+        ("60 rpm * 1 min to turn", "60 turn"),
+        ("1 rad/s to /s", "1 /s"),
+    ]);
+    assert_eq!(unit_error("1 Hz + 1 rad/s"), "can't add frequency (Hz) and an angular velocity (rad/s)");
+    unit_error("5 Bq to rpm");
+}
+
+#[test]
+fn ratios() {
+    check(&[
+        ("20% + 5%", "25%"),
+        ("100% - 20%", "80%"),
+        ("1 + 5%", "21/20"),
+        ("20% * 5 m", "1 m"),
+        ("(50%)^2", "1/4"),
+        ("ln(50%)", "-ln(2)"),
+        ("0.2 to %", "20%"),
+        ("1/4 to %", "25%"),
+        ("5% to ppm", "50000 ppm"),
+        ("50% mod 0.3", "20%"),
+        ("4 m / (5 m) to %", "80%"),
+    ]);
+    unit_error("5 m to %");
+}
+
+#[test]
+fn information() {
+    check(&[
+        ("10 MB/s * 5 s", "50 MB"),
+        ("1 GiB to MiB", "1024 MiB"),
+        ("1 KiB to bit", "8192 bit"),
+        ("100 Mbit/s to MB/s", "(25/2) MB/s"),
+    ]);
+    assert_eq!(unit_error("5 MB + 1"), "can't add an amount of information (MB) and a plain number");
+    assert!(evaluate("5 Kim", &Vars::new()).is_err());
+}
+
+#[test]
+fn units_from_outside_the_si() {
+    check(&[
+        ("5 min", "5 min"),
+        ("min(2 h, 90 min)", "(3/2) h"),
+        ("5 h to min", "300 min"),
+        ("60 km/h * 30 min", "30 km"),
+        ("12 in to ft", "1 ft"),
+        ("1 mi to yd", "1760 yd"),
+        ("1 mi/h to mph", "1 mph"),
+        ("1 nmi/h to kn", "1 kn"),
+        ("1 lbf/in^2 to psi", "1 psi"),
+        ("550 ft lbf/s to hp", "1 hp"),
+        ("16 oz to lb", "1 lb"),
+        ("14 lb to st", "1 st"),
+        ("8 pt_uk to gal_uk", "1 gal_uk"),
+        ("231 in^3 to gal_us", "1 gal_us"),
+        ("4840 yd^2 to acre", "1 acre"),
+        ("1 L to cm^3", "1000 cm^3"),
+        ("1 kWh to MJ", "(18/5) MJ"),
+        ("1 atm to Pa", "101325 Pa"),
+        ("1 eV / (1 C) to V", "(801088317/5000000000000000000000000000) V"),
+        // Products of SI units don't turn into any of these.
+        ("10 m * 20 m", "200 m^2"),
+        ("6 m / 2 s", "3 m/s"),
+    ]);
+    let error = evaluate("5 km in m", &Vars::new()).unwrap_err().to_string();
+    assert!(error.contains("use 'to' to convert"), "{error}");
+    for text in ["5 kmin", "5 kft", "5 °C", "in m"] {
+        assert!(evaluate(text, &Vars::new()).is_err(), "{text}");
+    }
+    for text in ["m^999999999", "5 km^999999999", "(5 km)^100000", "(km^900)^900", "m^(1/99999)"] {
+        assert_eq!(evaluate(text, &Vars::new()).unwrap_err(), Error::TooLarge, "{text}");
+    }
+}
+
+#[test]
+fn rounding_needs_a_unit() {
+    let error = unit_error("round(2.6 km)");
+    assert_eq!(error, "round would depend on the unit, so write round(x / (1 km)) * 1 km");
+    check(&[("round(2.6 km / (1 km)) * 1 km", "3 km"), ("round(12.5% / (1 %)) * 1 %", "13/100")]);
+    unit_error("round(12.5%)");
+}
+
+/// Whatever is offered works, and converting back gives what it came from.
+#[test]
+fn every_unit_offered_can_be_used() {
+    let none = Vars::new();
+    for table in engine::units::UNITS {
+        let start = format!("3 {}", table.symbol);
+        let answer = evaluate(&start, &none).unwrap_or_else(|e| panic!("{start}: {e}"));
+        for (i, unit) in answer.units().enumerate() {
+            answer.views_in(i, 12).unwrap_or_else(|e| panic!("{start} in {unit}: {e}"));
+            let unit = unit.to_string();
+            if !unit.is_empty() {
+                let back = format!("({start} to {unit}) to {}", table.symbol);
+                let back = evaluate(&back, &none).unwrap_or_else(|e| panic!("{back}: {e}")).simplest();
+                assert_eq!(back, answer.simplest(), "{start} to {unit}");
+            }
+        }
+    }
+}
