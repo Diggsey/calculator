@@ -1,5 +1,4 @@
-//! The ways of writing an answer: finding them, choosing the simplest, and naming them.
+//! The ways of showing an answer: which to offer, what they are called, and decimals.
 
-mod egraph;
-pub(crate) mod search;
+pub(crate) mod forms;
 pub(crate) mod views;

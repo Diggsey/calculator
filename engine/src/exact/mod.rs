@@ -2,5 +2,7 @@
 
 mod cache;
 pub(crate) mod canon;
+pub(crate) mod egraph;
 pub(crate) mod expr;
 pub(crate) mod rules;
+pub(crate) mod search;

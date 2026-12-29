@@ -2,6 +2,7 @@
 
 use super::Canon;
 use crate::exact::rules::{algebraic, arctan, congruence, logs, roots, trig};
+use crate::exact::search::hidden_zero;
 use crate::numeric;
 use num_traits::Zero;
 use std::cell::Cell;
@@ -53,5 +54,5 @@ fn prove_zero(x: &Canon) -> bool {
     if let Some(y) = congruence::unify(&x, is_zero) {
         x = trig::simplify(y);
     }
-    x.0.is_empty() || roots::cancels(&x, is_zero) || crate::display::search::hidden_zero(&x)
+    x.0.is_empty() || roots::cancels(&x, is_zero) || hidden_zero(&x)
 }

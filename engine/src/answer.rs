@@ -1,6 +1,6 @@
 //! What a calculation comes to, in each unit and form it can be shown in.
 
-use crate::display::search::{self, Found};
+use crate::display::forms::{self, Found};
 use crate::display::views::{self, Form, View};
 use crate::exact::canon::{self, Canon};
 use crate::exact::expr::Expr;
@@ -20,7 +20,7 @@ struct Shown {
 impl Shown {
     fn new(x: &Expr) -> Result<Shown, Error> {
         let value = canon::canon(x)?;
-        Ok(match search::exact(x, &value)? {
+        Ok(match forms::exact(x, &value)? {
             Found::Listed(exact) => Shown { value, exact },
             Found::Number(q) => Shown { value: Canon::num(q.clone()), exact: vec![(Form::Simplest, Expr::Num(q))] },
         })

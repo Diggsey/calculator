@@ -20,7 +20,7 @@
 //!   └► Syntax              text::syntax   keeps brackets and what is written together
 //!        └► Quantity       quantity       an Expr, which is the exact value, and its unit
 //!             └► Canon     exact::canon   the one standard form, to prove things equal
-//!                  ├► Exprs    display::search   equal ways to write it ─► text
+//!                  ├► Exprs    exact::search     equal ways to write it ─► text
 //!                  └► decimal  numeric           with proven bounds     ─► text
 //!
 //! any text, typed or an answer
@@ -29,10 +29,10 @@
 //! ```
 //!
 //! For `sin(1) + sin(2)`, the equal `Expr`s are that, `sin(1)·(1 + 2cos(1))` and
-//! `2cos(1/2)·sin(3/2)`. The simplest is whichever costs least in `display::egraph`.
+//! `2cos(1/2)·sin(3/2)`. The simplest is whichever costs least in `exact::egraph`.
 //!
-//! `text` uses `quantity`, which uses `exact`, which uses `numeric`. The one step back is that
-//! proving something is zero can take the whole of `display::search`.
+//! `text` uses `quantity`, which uses `exact`, and never the other way round. `numeric` works
+//! out what an `Expr` comes to, for any of them.
 
 #![warn(missing_docs)]
 // So that whatever says `pub` really is there for others to use.
