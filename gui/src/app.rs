@@ -10,21 +10,40 @@ use eframe::egui::{
 use engine::functions::{CONSTANTS, FUNCTIONS};
 use engine::units::UNITS;
 use engine::{DEFAULT_DIGITS, Session};
+use serde::{Deserialize, Serialize};
 
 /// Something in the reference panel: what it is called, what it does, and what it types.
 type Item = (&'static str, &'static str, String);
 
 /// A calculation that has been entered.
+#[derive(Clone, Serialize, Deserialize)]
 struct Entry {
     input: String,
     /// `None` until it has been worked out.
     result: Option<Result<String, String>>,
 }
 
+/// What is kept while the window is closed.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Saved {
+    entries: Vec<Entry>,
+    /// Stored values, as the engine writes them.
+    values: String,
+    hide_keypad: bool,
+    reference: bool,
+}
+
+const SAVED: &str = "calculator";
+/// The most calculations kept, as all of them are drawn each time.
+const MAX_ENTRIES: usize = 500;
+
 pub struct App {
     worker: Worker,
     /// A copy of the calculator's, as of the last reply.
     session: Session,
+    /// Its stored values, as text.
+    values: String,
     entries: Vec<Entry>,
     /// Requests that haven't been answered yet.
     waiting: usize,
@@ -58,7 +77,12 @@ fn mono(text: impl Into<String>, size: f32) -> RichText {
 }
 
 impl App {
-    pub fn new(ctx: &Context, start: Vec<String>) -> App {
+    /// Brings back whatever was saved, if anything was.
+    pub fn load(storage: Option<&dyn eframe::Storage>) -> Saved {
+        storage.and_then(|s| eframe::get_value(s, SAVED)).unwrap_or_default()
+    }
+
+    pub fn new(ctx: &Context, saved: Saved, start: Vec<String>) -> App {
         ctx.all_styles_mut(|style| {
             style.spacing.item_spacing = Vec2::new(6.0, 6.0);
             style.spacing.button_padding = Vec2::new(8.0, 4.0);
@@ -74,19 +98,37 @@ impl App {
         let mut app = App {
             worker: Worker::new(DEFAULT_DIGITS, move || wake.request_repaint()),
             session: Session::new(DEFAULT_DIGITS),
-            entries: vec![],
+            values: saved.values.clone(),
+            entries: saved.entries,
             waiting: 0,
             problem: None,
             input: String::new(),
             preview: None,
             previewed: String::new(),
             recalled: None,
-            keypad: true,
-            reference: false,
+            keypad: !saved.hide_keypad,
+            reference: saved.reference,
             search: String::new(),
         };
+        if !saved.values.is_empty() {
+            app.send(Request::Restore(saved.values));
+        }
         start.into_iter().for_each(|text| app.enter(text));
         app
+    }
+
+    fn saved(&self) -> Saved {
+        // Something still being worked out would never be finished.
+        let entries = self.entries.iter().filter(|e| e.result.is_some()).cloned().collect();
+        Saved { entries, values: self.values.clone(), hide_keypad: !self.keypad, reference: self.reference }
+    }
+
+    /// Forgets every calculation, and the stored values too unless they are to be kept.
+    fn clear(&mut self, keep_values: bool) {
+        self.entries.clear();
+        self.recalled = None;
+        let values = if keep_values { self.values.clone() } else { String::new() };
+        self.send(Request::Restore(values));
     }
 
     fn send(&mut self, request: Request) {
@@ -101,13 +143,16 @@ impl App {
         self.worker.send(Request::Enter(text.clone()));
         self.waiting += 1;
         self.entries.push(Entry { input: text, result: None });
+        let extra = self.entries.len().saturating_sub(MAX_ENTRIES);
+        self.entries.drain(..extra);
         self.recalled = None;
     }
 
     fn receive(&mut self) {
-        while let Ok(Reply { entered, session, error }) = self.worker.replies.try_recv() {
+        while let Ok(Reply { entered, session, saved, error }) = self.worker.replies.try_recv() {
             self.waiting -= 1;
             self.session = session;
+            self.values = saved;
             let entry = if entered {
                 self.entries.iter_mut().find(|e| e.result.is_none())
             } else {
@@ -245,6 +290,17 @@ impl App {
         ui.horizontal(|ui| {
             ui.toggle_value(&mut self.keypad, "Keypad");
             ui.toggle_value(&mut self.reference, "Reference");
+            // Not while something is being worked out, as it would come back afterwards.
+            ui.add_enabled_ui(self.waiting == 0, |ui| {
+                ui.menu_button("Clear", |ui| {
+                    if ui.button("History").clicked() {
+                        self.clear(true);
+                    }
+                    if ui.button("History and stored values").clicked() {
+                        self.clear(false);
+                    }
+                });
+            });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let mut theme = ui.ctx().options(|o| o.theme_preference);
                 for (choice, name) in
@@ -321,9 +377,6 @@ impl App {
             if ui.button("More digits").on_hover_text("Alt+M").clicked() {
                 request = Some(Request::MoreDigits);
             }
-            if let Some(problem) = &self.problem {
-                ui.add(Label::new(RichText::new(problem).color(ui.visuals().error_fg_color)).wrap());
-            }
         });
         ScrollArea::vertical().id_salt("forms").max_height(130.0).auto_shrink([false, true]).show(ui, |ui| {
             for (i, view) in self.session.views().iter().enumerate() {
@@ -347,6 +400,9 @@ impl App {
 
     fn entry(&mut self, ui: &mut Ui) {
         ui.add_space(6.0);
+        if let Some(problem) = &self.problem {
+            ui.add(Label::new(RichText::new(problem).color(ui.visuals().error_fg_color)).wrap());
+        }
         if !self.session.views().is_empty() {
             self.choices(ui);
             ui.separator();
@@ -452,6 +508,11 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         self.draw(ui);
     }
+
+    /// Called every so often as well as on closing.
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        eframe::set_value(storage, SAVED, &self.saved());
+    }
 }
 
 #[cfg(test)]
@@ -468,8 +529,12 @@ mod tests {
 
     impl Screen {
         fn new(start: &[&str]) -> Screen {
+            Screen::reopened(Saved::default(), start)
+        }
+
+        fn reopened(saved: Saved, start: &[&str]) -> Screen {
             let ctx = Context::default();
-            let app = App::new(&ctx, start.iter().map(|s| s.to_string()).collect());
+            let app = App::new(&ctx, saved, start.iter().map(|s| s.to_string()).collect());
             let mut screen = Screen { ctx, app };
             screen.settle();
             screen
@@ -537,6 +602,81 @@ mod tests {
         let s = Screen::new(&["x = 3/4", "x + 1/4", "20 °C to °F"]);
         let results: Vec<_> = s.app.entries.iter().map(|e| e.result.clone().unwrap().unwrap()).collect();
         assert_eq!(results, ["3/4", "1", "68 °F"]);
+    }
+
+    /// Somewhere to save that isn't a file.
+    #[derive(Default)]
+    struct Memory(std::collections::HashMap<String, String>);
+
+    impl eframe::Storage for Memory {
+        fn get_string(&self, key: &str) -> Option<String> {
+            self.0.get(key).cloned()
+        }
+        fn set_string(&mut self, key: &str, value: String) {
+            self.0.insert(key.into(), value);
+        }
+        fn remove_string(&mut self, key: &str) {
+            self.0.remove(key);
+        }
+        fn flush(&mut self) {}
+    }
+
+    #[test]
+    fn closing_and_opening_again() {
+        let mut s = Screen::new(&["x = sqrt(2) km", "1/0", "2 W to dBm"]);
+        s.app.keypad = false;
+        s.press(Modifiers::ALT, Key::U);
+        let mut storage = Memory::default();
+        eframe::App::save(&mut s.app, &mut storage);
+
+        let mut again = Screen::reopened(App::load(Some(&storage)), &[]);
+        assert_eq!(again.app.problem, None);
+        assert!(!again.app.keypad);
+        for (old, new) in s.app.entries.iter().zip(&again.app.entries) {
+            assert_eq!((&old.input, &old.result), (&new.input, &new.result));
+        }
+        assert_eq!(again.app.entries.len(), 3);
+        again.press(Modifiers::NONE, Key::ArrowUp);
+        assert_eq!(again.app.input, "2 W to dBm");
+        again.press(Modifiers::NONE, Key::Escape);
+        again.enter("ans");
+        assert_eq!(again.last(), s.last());
+        again.enter("x^2");
+        assert_eq!(again.last(), "2 km^2");
+    }
+
+    #[test]
+    fn a_damaged_file_is_not_fatal() {
+        let mut storage = Memory::default();
+        eframe::Storage::set_string(&mut storage, SAVED, "(entries: [oops".into());
+        assert!(App::load(Some(&storage)).entries.is_empty());
+        let saved = Saved { values: "x\tnonsense(\t\t\ny\t2\t\t\n".into(), ..Saved::default() };
+        let mut s = Screen::reopened(saved, &[]);
+        assert_eq!(s.app.problem.as_deref(), Some("couldn't bring back x"));
+        s.enter("y");
+        assert_eq!((s.last(), &s.app.problem), ("2", &None));
+    }
+
+    #[test]
+    fn clearing() {
+        let mut s = Screen::new(&["x = 2", "x + 1"]);
+        s.app.clear(true);
+        s.settle();
+        assert!(s.app.entries.is_empty() && s.app.session.views().is_empty());
+        s.enter("x");
+        assert_eq!(s.last(), "2");
+        s.app.clear(false);
+        s.settle();
+        s.enter("x");
+        assert_eq!(s.last(), "unknown name 'x'");
+    }
+
+    #[test]
+    fn only_so_much_history_is_kept() {
+        let entry = |i: usize| Entry { input: i.to_string(), result: Some(Ok(i.to_string())) };
+        let saved = Saved { entries: (0..MAX_ENTRIES).map(entry).collect(), ..Saved::default() };
+        let s = Screen::reopened(saved, &["1 + 1"]);
+        assert_eq!((s.app.entries.len(), s.app.entries[0].input.as_str(), s.last()), (MAX_ENTRIES, "1", "2"));
     }
 
     #[test]

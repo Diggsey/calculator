@@ -30,7 +30,7 @@ use std::fmt;
 use std::sync::OnceLock;
 use units::Unit;
 use views::Forms;
-pub use parse::Vars;
+pub use parse::{Vars, reserved};
 pub use quantity::Quantity;
 pub use session::Session;
 pub use views::View;
@@ -163,7 +163,7 @@ pub fn assignment(text: &str) -> Option<Result<(&str, &str), Error>> {
         && name.chars().all(|c| c.is_alphanumeric() || c == '_');
     Some(if !valid {
         Err(Error::Parse("only a name can go before '='".into()))
-    } else if let Some(reason) = parse::reserved(name) {
+    } else if let Some(reason) = reserved(name) {
         Err(Error::Parse(reason))
     } else {
         Ok((name, rest))

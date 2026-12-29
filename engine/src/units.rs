@@ -76,7 +76,7 @@ impl Dimension {
     }
 
     /// The product of base units with this dimension.
-    fn base_unit(&self) -> Unit {
+    pub(crate) fn base_unit(&self) -> Unit {
         // Masses are usually written first, as in kg·m.
         let parts = [1, 0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].into_iter().filter(|i| !self.0[*i].is_zero());
         let symbol = |i: usize| Symbol::find(BASE_SYMBOLS[i]).expect("base units are in the table");
@@ -534,6 +534,11 @@ impl Symbol {
     fn text(&self) -> String {
         format!("{}{}", self.prefix.map_or("", |p| p.symbol), self.unit.symbol)
     }
+}
+
+/// A kind of quantity by its name.
+pub(crate) fn kind(name: &str) -> Option<&'static str> {
+    UNITS.iter().find_map(|u| u.kind.filter(|k| *k == name))
 }
 
 /// The full name of a unit such as km, or `None` if it isn't one.

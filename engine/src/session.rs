@@ -1,9 +1,10 @@
 //! What a frontend remembers between calculations: stored values, the last answer, and which
 //! of its forms and units is shown.
 
-use crate::{Answer, Error, Vars, View};
+use crate::{Answer, Error, Quantity, Vars, View};
 
 const MAX_DIGITS: usize = 1000;
+const ANSWER: &str = "ans";
 const SIMPLEST: &str = "simplest";
 const DECIMAL: &str = "decimal";
 
@@ -37,6 +38,33 @@ impl Session {
         }
     }
 
+    /// The stored values, including `ans`, as text for `restore`.
+    pub fn save(&self) -> String {
+        let line = |(name, value): (&String, &Quantity)| {
+            // One that can't be written down is left out rather than saved wrongly.
+            Some(format!("{name}\t{}\n", value.saved().ok()?.join("\t")))
+        };
+        self.vars.iter().filter_map(line).collect()
+    }
+
+    /// Brings back values that were saved. Returns the names of any that couldn't be.
+    pub fn restore(&mut self, saved: &str) -> Vec<String> {
+        let mut lost = vec![];
+        for line in saved.lines() {
+            let mut parts = line.split('\t');
+            let name = parts.next().unwrap_or_default();
+            let rest: Vec<&str> = parts.collect();
+            // A later version may have taken the name for something else.
+            let free = name == ANSWER || crate::reserved(name).is_none();
+            let value = <[&str; 3]>::try_from(rest).ok().filter(|_| free).and_then(|x| Quantity::restored(x).ok());
+            match value {
+                Some(value) => drop(self.vars.insert(name.into(), value)),
+                None => lost.push(name.into()),
+            }
+        }
+        lost
+    }
+
     /// Works out a line, which may store the result as in `x = 3/4`.
     pub fn enter(&mut self, line: &str) -> Result<&[View], Error> {
         let result = self.calculate(line);
@@ -57,7 +85,7 @@ impl Session {
         if let Some(name) = name {
             self.vars.insert(name.into(), answer.quantity(0)?);
         }
-        self.vars.insert("ans".into(), answer.quantity(0)?);
+        self.vars.insert(ANSWER.into(), answer.quantity(0)?);
         self.shown = self.digits;
         self.views = answer.views(self.shown);
         self.answer = Some(answer);
@@ -130,7 +158,7 @@ impl Session {
         self.current = views.iter().position(|v| v.label == self.wanted).unwrap_or(0);
         (self.unit, self.views) = (unit, views);
         // Carry on from what is on screen.
-        self.vars.insert("ans".into(), value);
+        self.vars.insert(ANSWER.into(), value);
         Ok(())
     }
 
@@ -275,5 +303,38 @@ mod tests {
         assert!(status(&s).unwrap().starts_with("1.5 km "));
         assert!(s.other_units().iter().all(|line| !line.contains('(') || line.contains(" = ")));
         assert!(s.other_units().contains(&"1500 m".into()));
+    }
+    #[test]
+    fn stored_values_can_be_saved() {
+        let values = [
+            "3/4", "sqrt(2 + sqrt(3)) + pi^e", "-7/3 + ln(5)", "2^400 / 3", "1e-900", "root(5, 7) sin(1)", "cosh(sqrt(2))",
+            "5 km", "60 mph to km/h", "3 J/(kg K)", "sqrt(5 m)", "7 /s", "5 /s + 3 Hz", "4 Hz", "4 Bq", "2 Gy",
+            "20%", "1/3 to %", "asin(1/3)", "acos(1/3)^2", "asin(1/3) / (1 s)", "asin(1/3) / (1 s) to Hz", "30°", "5 N m",
+            "asin(1/3) / (1 s) to Hz to /s", "2 m * 3 rad", "-40 °F", "(1/3) °C", "5 Δ°C", "2 W to dBm", "3 dB/km",
+            "20 dB to amplitude_ratio", "7 semitone", "pH 7.4", "59 mV/ΔpH", "1 GiB", "atan(2) m",
+        ];
+        for text in values {
+            let mut s = Session::new(12);
+            s.enter(&format!("x = {text}")).unwrap_or_else(|e| panic!("{text}: {e}"));
+            let mut again = Session::new(12);
+            assert_eq!(again.restore(&s.save()), [""; 0], "{text}: {}", s.save());
+            assert_eq!(again.save(), s.save(), "{text}");
+            for name in ["x", "ans"] {
+                assert_eq!(again.enter(name).unwrap(), s.enter(name).unwrap(), "{text}");
+                assert_eq!(again.units(), s.units(), "{text}");
+            }
+            // The two are of the same kind as well as the same size.
+            s.vars.insert("y".into(), again.vars["x"].clone());
+            assert!(s.enter("max(x, y)").is_ok(), "{text}");
+        }
+    }
+
+    #[test]
+    fn what_cannot_be_restored_is_named() {
+        let mut s = Session::new(12);
+        let lost = s.restore("x\t1/0\t\t\ny\t2\tkm\t\nm\t3\t\t\nz\t1\tnonsense\t\nw\n");
+        assert_eq!(lost, ["x", "m", "z", "w"].map(String::from));
+        assert_eq!(s.enter("y").unwrap()[0].text, "2 km");
+        assert_eq!(Session::new(12).restore(""), [""; 0]);
     }
 }

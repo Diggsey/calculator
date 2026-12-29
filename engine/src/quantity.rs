@@ -11,7 +11,7 @@
 use crate::canon::canon;
 use crate::expr::{Expr, Q, int, ratio};
 use crate::units::{Dimension, FREQUENCY, Logarithm, Scale, Unit, ratio_of_kind};
-use crate::{Error, functions};
+use crate::{Error, functions, parse, units};
 use num_traits::{One, Zero};
 
 type Res<T> = Result<T, Error>;
@@ -91,6 +91,24 @@ impl Quantity {
             Some(start) => Expr::Add(vec![number, Expr::Num(-start)]),
             None => number,
         }
+    }
+
+    /// This as text that `restored` reads back exactly: how many, of which unit, and the
+    /// kind. A single expression wouldn't do, as asin(x) /s means radians per second.
+    pub(crate) fn saved(&self) -> Res<[String; 3]> {
+        let matching = self.unit.dimension() == self.dimension;
+        let unit = if matching { self.unit.clone() } else { self.dimension.base_unit() };
+        // As it was written, rather than in the standard form.
+        let number = self.number(&unit).tidy();
+        Ok([number.to_string(), unit.to_string(), self.kind.unwrap_or_default().into()])
+    }
+
+    pub(crate) fn restored([number, unit, kind]: [&str; 3]) -> Res<Quantity> {
+        // An angle in the number is only its size, whatever that is a number of.
+        let number = parse::parse(number, &parse::Vars::new())?.value;
+        canon(&number)?;
+        let quantity = Quantity::new(number, parse::unit(unit)?).possible()?;
+        Ok(Quantity { kind: units::kind(kind), ..quantity })
     }
 
     /// This, with its magnitude written as `o` has it.

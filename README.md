@@ -10,7 +10,7 @@ Tab cycles through different ways of writing the same result.
 Numbers can have units, as in `60 mph * 30 min to km`, `20 °C to °F` or `30 dBm to W`.
 
 Type `help` at the prompt for keys and functions. The window has the same keys, and lists
-the functions and units under Reference.
+the functions and units under Reference. It keeps its history and stored values when closed.
 
 ## How it works
 

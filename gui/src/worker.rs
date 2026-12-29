@@ -17,6 +17,8 @@ pub enum Request {
     NextUnit,
     PreviousUnit,
     MoreDigits,
+    /// Starts again with these stored values, from `Session::save`.
+    Restore(String),
 }
 
 /// How things stand after a request.
@@ -24,6 +26,8 @@ pub struct Reply {
     /// Whether this is the result of `Request::Enter`.
     pub entered: bool,
     pub session: Session,
+    /// The stored values, for `Request::Restore`.
+    pub saved: String,
     pub error: Option<String>,
 }
 
@@ -57,8 +61,16 @@ impl Worker {
             let mut session = Session::new(digits);
             for request in incoming {
                 let entered = matches!(request, Request::Enter(_));
-                let error = apply(&mut session, request).err().map(|e| e.to_string());
-                if outgoing.send(Reply { entered, session: session.clone(), error }).is_err() {
+                let error = match request {
+                    Request::Restore(saved) => {
+                        session = Session::new(digits);
+                        let lost = session.restore(&saved);
+                        (!lost.is_empty()).then(|| format!("couldn't bring back {}", lost.join(", ")))
+                    }
+                    request => apply(&mut session, request).err().map(|e| e.to_string()),
+                };
+                let reply = Reply { entered, session: session.clone(), saved: session.save(), error };
+                if outgoing.send(reply).is_err() {
                     return;
                 }
                 done();
@@ -97,6 +109,7 @@ fn apply(session: &mut Session, request: Request) -> Result<(), engine::Error> {
     match request {
         Request::Enter(text) => session.enter(&text).map(|_| ()),
         Request::Unit(i) => session.select_unit(i),
+        Request::Restore(_) => Ok(()), // done by the caller
         Request::Form(i) => {
             session.select_form(i);
             Ok(())

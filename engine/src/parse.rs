@@ -141,6 +141,19 @@ struct Parser<'a> {
     vars: &'a Vars,
 }
 
+/// Reads a unit as it is displayed. Nothing at all is the unit of a plain number.
+pub(crate) fn unit(text: &str) -> Result<Unit, Error> {
+    let vars = Vars::new();
+    let mut p = Parser { tokens: tokens(text)?, at: 0, depth: 0, in_bars: false, in_exponent: false, vars: &vars };
+    if p.tokens.is_empty() {
+        return Ok(Unit::none());
+    }
+    match p.target()? {
+        Some(unit) if p.at == p.tokens.len() => unit.check(),
+        _ => error("this isn't a unit"),
+    }
+}
+
 pub fn parse(text: &str, vars: &Vars) -> Result<Quantity, Error> {
     let mut p = Parser { tokens: tokens(text)?, at: 0, depth: 0, in_bars: false, in_exponent: false, vars };
     if p.tokens.is_empty() {
@@ -171,19 +184,28 @@ impl Parser<'_> {
         let mut x = self.sum()?;
         while self.tokens.get(self.at) == Some(&Token::Name("to".into())) {
             self.at += 1;
-            // Units such as /s can also be written 1/s.
-            if self.tokens.get(self.at) == Some(&Token::Num(int(1))) {
-                self.at += 1;
-            }
-            let unit = if self.eat('%') {
-                Unit::named("%")
-            } else if self.eat('/') { self.unit()?.map(|u| u.power(&int(-1))) } else { self.unit()? };
+            let unit = self.target()?;
             match unit {
                 Some(unit) => x = x.to(unit.check()?)?,
                 None => return error("'to' needs a unit after it, as in 5 km to m"),
             }
         }
         Ok(x)
+    }
+
+    /// A unit on its own, if there is one here.
+    fn target(&mut self) -> Result<Option<Unit>, Error> {
+        // Units such as /s can also be written 1/s.
+        if self.tokens.get(self.at) == Some(&Token::Num(int(1))) {
+            self.at += 1;
+        }
+        if self.eat('%') {
+            Ok(Unit::named("%"))
+        } else if self.eat('/') {
+            Ok(self.unit()?.map(|u| u.power(&int(-1))))
+        } else {
+            self.unit()
+        }
     }
 
     /// Something in brackets, or an argument, where the state outside doesn't apply.
