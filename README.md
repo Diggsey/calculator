@@ -38,8 +38,9 @@ The engine, in `engine/src`, in the order that a calculation goes through it:
   frontend to draw. `edit.rs` tells a frontend how some text splits up and what a unit added to
   it would go with, so that typing follows the same rules.
 - `quantity/` adds dimensions and kinds to numbers, and decides which can be combined.
-  Magnitudes are in base units, so nothing below it knows about units. `units/` has a table of
-  units and prefixes, and picks which to show. `functions.rs` lists every function and constant,
+  Magnitudes are in base units, so nothing below it knows about units. In `units/`,
+  `dimension.rs` builds what units measure from named base units, `table.rs` lists the units and
+  prefixes, and `mod.rs` picks which to show. `functions.rs` lists every function and constant,
   for the parser and for frontends to build help or buttons from.
 - `exact/` holds values. `expr.rs` is a value as it might be written, and `canon/` reduces that
   to a sum of products of irreducible parts. This decides most equalities outright, and

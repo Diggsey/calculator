@@ -9,88 +9,28 @@ use crate::syntax::{Syntax, UnitSyntax};
 use num_traits::{One, Signed, ToPrimitive, Zero};
 use std::fmt;
 
+mod dimension;
 mod table;
 
-use table::{COMPOUNDS, INFORMATION, NAMES, NONE, RATIO_TABLE, TEMPERATURE};
+pub(crate) use dimension::Dimension;
+use dimension::{BIT, KELVIN, NAMES, NONE, Powers};
+use table::{COMPOUNDS, RATIO_TABLE};
 pub(crate) use table::{FRACTIONS, FREQUENCY};
 pub use table::{PREFIXES, UNITS};
 
 /// The unit that is written before its number, as in pH 7.
 pub(crate) const BEFORE: &str = "pH";
 
-/// The SI base units, then others that have to be tracked for the same reason: without
-/// them, bytes per second times seconds would be a plain number.
-const BASES: usize = 12;
-const BASE_SYMBOLS: [&str; BASES] = ["m", "kg", "s", "A", "K", "mol", "cd", "rad", "bit", "Np", "octave", "ΔpH"];
-const ANGLE: usize = 7;
-/// These and any after them are logarithms.
-const GAIN: usize = 9;
-
-/// Exponents of the base units, in the order of `BASE_SYMBOLS`. Boxed because the parser
-/// holds several of these for every level of brackets.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Dimension(Box<[Q; BASES]>);
-
 impl Dimension {
-    pub(crate) fn none() -> Dimension {
-        Dimension(Box::new(std::array::from_fn(|_| Q::zero())))
-    }
-
-    fn new(powers: [i64; BASES]) -> Dimension {
-        Dimension(Box::new(powers.map(int)))
-    }
-
-    pub(crate) fn is_none(&self) -> bool {
-        self.0.iter().all(Q::is_zero)
-    }
-
-    pub(crate) fn times(&self, o: &Dimension) -> Dimension {
-        Dimension(Box::new(std::array::from_fn(|i| &self.0[i] + &o.0[i])))
-    }
-
-    pub(crate) fn power(&self, k: &Q) -> Dimension {
-        Dimension(Box::new(std::array::from_fn(|i| &self.0[i] * k)))
-    }
-
-    pub(crate) fn angle(&self) -> &Q {
-        &self.0[ANGLE]
-    }
-
-    /// Gains and the like are logarithms, so one times another means nothing.
-    pub(crate) fn check(&self) -> Result<(), Error> {
-        if self.0[GAIN..].iter().all(|e| e.is_integer() && e.abs() <= Q::one()) {
-            return Ok(());
-        }
-        Err(Error::Units("logarithms such as dB can't be multiplied together or raised to a power".into()))
-    }
-
     /// The kinds of ratio that this is a logarithm of.
     pub(crate) fn ratios(&self) -> impl Iterator<Item = &'static Ratio> {
-        RATIO_TABLE.iter().filter(|r| *self == Dimension::new(r.powers))
-    }
-
-    pub(crate) fn without_angle(&self) -> Dimension {
-        let mut out = self.clone();
-        out.0[ANGLE] = Q::zero();
-        out
-    }
-
-    /// Whether this is a plain number or a power of an angle, which can stand for one.
-    pub(crate) fn is_number(&self) -> bool {
-        self.without_angle().is_none()
-    }
-
-    /// What this measures, if there is a common word for it.
-    pub(crate) fn name(&self) -> Option<&'static str> {
-        NAMES.iter().find(|(powers, _)| *self == Dimension::new(*powers)).map(|(_, name)| *name)
+        RATIO_TABLE.iter().filter(|r| *self == r.powers.into())
     }
 
     /// The product of base units with this dimension.
     pub(crate) fn base_unit(&self) -> Unit {
-        // Masses are usually written first, as in kg·m.
-        let parts = [1, 0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].into_iter().filter(|i| !self.0[*i].is_zero());
-        let symbol = |i: usize| Symbol::find(BASE_SYMBOLS[i]).expect("base units are in the table");
-        Unit(parts.map(|i| (symbol(i), self.0[i].clone())).collect())
+        let symbol = |text| Symbol::find(text).expect("base units are in the table");
+        Unit(self.bases().map(|(text, e)| (symbol(text), e.clone())).collect())
     }
 }
 
@@ -121,7 +61,7 @@ pub struct NamedUnit {
     /// The sizes worth offering as alternatives, by prefix. With none, it still works.
     pub(crate) sizes: &'static [&'static str],
     pub(crate) prefixes: Prefixes,
-    powers: [i64; BASES],
+    powers: Powers,
     size: Size,
     /// Set for a scale that readings are taken on, such as °C.
     pub(crate) scale: Option<Scale>,
@@ -183,7 +123,7 @@ pub(crate) struct Ratio {
     kind: &'static str,
     pub symbol: &'static str,
     /// The powers for the logarithm. The ratio itself has no dimension.
-    pub powers: [i64; BASES],
+    pub powers: Powers,
     pub logarithm: Logarithm,
 }
 
@@ -212,7 +152,7 @@ impl NamedUnit {
     }
 
     pub(crate) fn dimension(&self) -> Dimension {
-        Dimension::new(self.powers)
+        Dimension::from(self.powers)
     }
 }
 
@@ -236,7 +176,7 @@ impl Symbol {
             let allowed = match unit.prefixes {
                 Prefixes::None => false,
                 Prefixes::Large => p.power_of_ten > 0,
-                Prefixes::All => p.power_of_two == 0 || unit.powers == INFORMATION,
+                Prefixes::All => p.power_of_two == 0 || unit.powers == BIT,
             };
             allowed.then_some(())?;
             Some(Symbol { prefix: Some(p), unit })
@@ -319,7 +259,7 @@ pub fn groups() -> Vec<Group> {
     let named = |u: &NamedUnit| u.dimension().name().filter(|_| u.kind.is_none());
     let mut out = vec![];
     for (powers, name) in NAMES {
-        let dimension = Dimension::new(*powers);
+        let dimension = Dimension::from(*powers);
         let own = || UNITS.iter().filter(|u| named(u) == Some(name));
         let mut units: Vec<String> = own().flat_map(sizes).collect();
         units.extend(COMPOUNDS.iter().map(|c| Unit::compound(c)).filter(|u| u.dimension() == dimension).map(|u| raise(&u)));
@@ -420,7 +360,7 @@ impl Unit {
     pub(crate) fn is_difference(&self) -> bool {
         let [(s, _)] = &self.0[..] else { return false };
         let of = |u: &NamedUnit| u.scale.as_ref().is_some_and(|x| x.difference == s.unit.symbol);
-        s.unit.powers == TEMPERATURE && UNITS.iter().any(of)
+        s.unit.powers == KELVIN && UNITS.iter().any(of)
     }
 
     /// Checks that these units can go together.
@@ -534,7 +474,7 @@ impl Unit {
                 out.extend(Unit::named("%"));
                 let logarithms = UNITS.iter().filter(|u| u.powers == ratio.powers && u.scale.is_none());
                 out.extend(logarithms.filter_map(|u| Unit::named(u.symbol)));
-                out.extend(Dimension::new(ratio.powers).ratios().filter_map(|r| Unit::named(r.symbol)));
+                out.extend(Dimension::from(ratio.powers).ratios().filter_map(|r| Unit::named(r.symbol)));
                 return distinct(out);
             }
             if !self.is_none() {
