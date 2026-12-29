@@ -67,9 +67,18 @@ impl Quantity {
     /// that an angle is a number here: asin(1/3) m is a length.
     pub(crate) fn measured_in(self, unit: Unit) -> Res<Quantity> {
         if self.dimension.is_number() {
-            return Ok(Quantity::new(self.value, unit));
+            return Quantity::new(self.value, unit).possible();
         }
         Quantity::product(vec![self, Quantity::new(Expr::int(1), unit)])
+    }
+
+    /// An error if this is a temperature below absolute zero. A difference can be negative.
+    pub(crate) fn possible(self) -> Res<Quantity> {
+        let temperature = self.reading().is_some_and(|s| s.logarithm.is_none());
+        if temperature && canon(&self.value)?.sign()? < 0 {
+            return error("that is below absolute zero, which is -273.15 °C or -459.67 °F".into());
+        }
+        Ok(self)
     }
 
     /// How many of `unit` this is.
@@ -187,7 +196,7 @@ impl Quantity {
             }
         };
         out.value = total;
-        Ok(out)
+        out.possible()
     }
 
     pub(crate) fn product(mut xs: Vec<Quantity>) -> Res<Quantity> {
@@ -313,7 +322,7 @@ impl Quantity {
                 }
                 return match b.logarithm {
                     Some(l) => self.logarithm(l, &amount, unit),
-                    None => Ok(Quantity { unit, ..self }),
+                    None => Quantity { unit, ..self }.possible(),
                 };
             }
             _ => return refuse(&self, &unit),

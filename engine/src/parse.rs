@@ -423,6 +423,12 @@ impl Parser<'_> {
             return Ok((c.value)().into());
         }
         if Unit::named(name).is_some() {
+            // This one is usually written first, as in pH 7.
+            if let ("pH", Some(Token::Num(q))) = (name, self.tokens.get(self.at)) {
+                let x = Quantity::from(Expr::Num(q.clone()));
+                self.at += 1;
+                return x.measured_in(Unit::named(name).expect("pH is in the table"));
+            }
             // One of whatever unit starts here.
             self.at -= 1;
             let unit = self.unit()?.expect("there is a unit here").check()?;

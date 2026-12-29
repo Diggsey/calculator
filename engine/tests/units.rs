@@ -350,7 +350,13 @@ fn temperatures() {
         ("5 J/(kg Δ°C) * 2 kg * 3 K", "30 J"),
         ("2^3 °C", "8 °C"),
         ("-2^2 °C", "-4 °C"),
+        ("-273.15 °C to K", "0 K"),
+        ("20 °C - 300 °C", "-280 Δ°C"),
+        ("-5 K", "-5 K"),
     ]);
+    for text in ["-300 °C", "-460 °F", "-5 K to °C", "20 °C - 300 Δ°C", "(-273.15 - 1e-30) °C"] {
+        assert!(unit_error(text).contains("below absolute zero"), "{text}");
+    }
     for text in [
         "20 °C + 30 °C", "300 K - 20 °C", "20 °C + 5", "2 * 20 °C", "20 °C / 2", "1/2 °C", "-(20 °C)",
         "abs(-5 °C)", "round(20.4 °C)", "sqrt(20 °C)", "20 °C mod 3 °C", "min(20 °C, 300 K)", "5 J/(kg °C)",
@@ -449,6 +455,9 @@ fn intervals() {
 #[test]
 fn acidity() {
     check(&[
+        ("pH 7", "7 pH"),
+        ("pH 7.4 - pH 7", "(2/5) ΔpH"),
+        ("mean(pH 6, pH 8) to mol/L", "(1/10000000) mol/L"),
         ("7 pH to mol/L", "(1/10000000) mol/L"),
         ("0.01 mol/L to pH", "2 pH"),
         ("1 mmol/L to pH", "3 pH"),
