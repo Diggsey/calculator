@@ -1,0 +1,9 @@
+[package]
+name = "calc-gui"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+engine = { path = "../engine" }
+# OpenGL rather than wgpu, as it builds to a much smaller program.
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "wayland", "x11"] }

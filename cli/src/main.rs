@@ -1,12 +1,10 @@
-mod session;
-
+use engine::Session;
 use engine::functions::{CONSTANTS, FUNCTIONS};
 use engine::units::UNITS;
 use reedline::{
     EditCommand, Emacs, KeyCode, KeyModifiers, Prompt, PromptEditMode, PromptHistorySearch,
     Reedline, ReedlineEvent, Signal, default_emacs_keybindings,
 };
-use session::Session;
 use std::borrow::Cow;
 use std::io::{BufRead, IsTerminal, stdin};
 use std::process::ExitCode;
@@ -71,6 +69,15 @@ impl Prompt for Line {
     }
 }
 
+/// The text above the input line.
+fn status(session: &Session) -> Option<String> {
+    let view = session.shown()?;
+    let form = format!("{} {}/{}", view.label, session.form() + 1, session.views().len());
+    let units = session.units().len();
+    let unit = if units > 1 { format!(", unit {}/{units}", session.unit() + 1) } else { String::new() };
+    Some(format!("= {}   [{form}{unit}]", view.text))
+}
+
 fn prompt(digits: usize) -> std::io::Result<()> {
     let mut keys = default_emacs_keybindings();
     let mut bind = |modifier, code, command: &str| {
@@ -86,16 +93,15 @@ fn prompt(digits: usize) -> std::io::Result<()> {
     bind(KeyModifiers::ALT | KeyModifiers::SHIFT, KeyCode::Char('u'), "previous unit");
     let mut editor = Reedline::create().with_edit_mode(Box::new(Emacs::new(keys)));
     let mut session = Session::new(digits);
-    session.show("Exact calculator. Type help for keys and functions.");
+    let mut message = Some("Exact calculator. Type help for keys and functions.".to_string());
     loop {
-        match editor.read_line(&Line(session.status()))? {
+        let above = message.clone().or_else(|| status(&session));
+        match editor.read_line(&Line(above))? {
             Signal::Success(line) => match line.trim() {
                 "" => {}
-                "help" | "?" => session.show(&help()),
+                "help" | "?" => message = Some(help()),
                 "quit" | "exit" => return Ok(()),
-                line => {
-                    let _ = session.enter(line); // the status line shows any error
-                }
+                line => message = session.enter(line).err().map(|e| format!("error: {e}")),
             },
             Signal::HostCommand(command) => match command.as_str() {
                 "next" => session.next(),

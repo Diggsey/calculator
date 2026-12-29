@@ -19,6 +19,7 @@ mod parse;
 mod quantity;
 mod real;
 mod roots;
+mod session;
 mod trig;
 pub mod units;
 mod views;
@@ -31,6 +32,7 @@ use units::Unit;
 use views::Forms;
 pub use parse::Vars;
 pub use quantity::Quantity;
+pub use session::Session;
 pub use views::View;
 
 pub const DEFAULT_DIGITS: usize = 12;

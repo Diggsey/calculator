@@ -1,15 +1,17 @@
-//! What the prompt remembers between lines, kept apart from the terminal so it can be tested.
+//! What a frontend remembers between calculations: stored values, the last answer, and which
+//! of its forms and units is shown.
 
-use engine::{Answer, Error, Vars, View};
+use crate::{Answer, Error, Vars, View};
 
 const MAX_DIGITS: usize = 1000;
 const SIMPLEST: &str = "simplest";
 const DECIMAL: &str = "decimal";
 
+#[derive(Clone, Debug)]
 pub struct Session {
     vars: Vars,
     digits: usize,
-    /// Digits shown for the current answer, which Alt+M can raise.
+    /// Digits shown for the current answer, which `more_digits` can raise.
     shown: usize,
     answer: Option<Answer>,
     views: Vec<View>,
@@ -19,7 +21,6 @@ pub struct Session {
     wanted: &'static str,
     /// Which of the answer's units is shown.
     unit: usize,
-    message: Option<String>,
 }
 
 impl Session {
@@ -33,28 +34,26 @@ impl Session {
             current: 0,
             wanted: SIMPLEST,
             unit: 0,
-            message: None,
         }
     }
 
+    /// Works out a line, which may store the result as in `x = 3/4`.
     pub fn enter(&mut self, line: &str) -> Result<&[View], Error> {
-        self.message = None;
         let result = self.calculate(line);
-        if let Err(e) = &result {
-            // Clear the old result, so Tab can't show an answer to a different question.
+        if result.is_err() {
+            // Clear the old result, so this can't show an answer to a different question.
             self.answer = None;
             self.views.clear();
-            self.message = Some(format!("error: {e}"));
         }
         result.map(|()| self.views.as_slice())
     }
 
     fn calculate(&mut self, line: &str) -> Result<(), Error> {
-        let (name, text) = match engine::assignment(line) {
+        let (name, text) = match crate::assignment(line) {
             Some(split) => split.map(|(name, text)| (Some(name), text))?,
             None => (None, line),
         };
-        let answer = engine::evaluate(text, &self.vars)?;
+        let answer = crate::evaluate(text, &self.vars)?;
         if let Some(name) = name {
             self.vars.insert(name.into(), answer.quantity(0)?);
         }
@@ -66,6 +65,30 @@ impl Session {
         self.wanted = SIMPLEST;
         self.unit = 0;
         Ok(())
+    }
+
+    /// Every form of the answer in the unit shown. Empty if there is no answer.
+    pub fn views(&self) -> &[View] {
+        &self.views
+    }
+
+    /// The position in `views` of the form shown.
+    pub fn form(&self) -> usize {
+        self.current
+    }
+
+    pub fn shown(&self) -> Option<&View> {
+        self.views.get(self.current)
+    }
+
+    /// The units the answer might be shown in.
+    pub fn units(&self) -> Vec<String> {
+        self.answer.iter().flat_map(|a| a.units().map(ToString::to_string)).collect()
+    }
+
+    /// The position in `units` of the one shown.
+    pub fn unit(&self) -> usize {
+        self.unit
     }
 
     /// The answer in each unit other than the one shown: its simplest form, and its decimal
@@ -90,21 +113,32 @@ impl Session {
         self.step_unit(count - 1);
     }
 
-    /// Changes the unit but keeps to the same kind of form, if there is one.
     fn step_unit(&mut self, by: usize) {
         let Some(answer) = &self.answer else { return };
         let count = answer.units().len();
         // Skip any unit that this can't be shown in.
-        let found = (1..=count).find_map(|k| {
-            let unit = (self.unit + k * by) % count;
-            Some((unit, answer.views_in(unit, self.shown).ok()?, answer.quantity(unit).ok()?))
-        });
-        let Some((unit, views, value)) = found else { return };
+        let start = self.unit;
+        let _ = (1..=count).find(|k| self.select_unit((start + k * by) % count).is_ok());
+    }
+
+    /// Shows a unit by its position in `units`, keeping to the same kind of form. Fails if
+    /// the answer can't be shown in it, as 0 W can't be in dBm.
+    pub fn select_unit(&mut self, unit: usize) -> Result<(), Error> {
+        let Some(answer) = self.answer.as_ref().filter(|a| unit < a.units().len()) else { return Ok(()) };
+        let (views, value) = (answer.views_in(unit, self.shown)?, answer.quantity(unit)?);
         // With no decimal of its own, the simplest form is a whole number, so it is one.
         self.current = views.iter().position(|v| v.label == self.wanted).unwrap_or(0);
         (self.unit, self.views) = (unit, views);
         // Carry on from what is on screen.
         self.vars.insert("ans".into(), value);
+        Ok(())
+    }
+
+    /// Shows a form by its position in `views`.
+    pub fn select_form(&mut self, form: usize) {
+        if let Some(view) = self.views.get(form) {
+            (self.current, self.wanted) = (form, view.label);
+        }
     }
 
     pub fn next(&mut self) {
@@ -117,8 +151,7 @@ impl Session {
 
     fn step(&mut self, by: usize) {
         if !self.views.is_empty() {
-            self.current = (self.current + by) % self.views.len();
-            self.wanted = self.views[self.current].label;
+            self.select_form((self.current + by) % self.views.len());
         }
     }
 
@@ -131,34 +164,24 @@ impl Session {
         self.current = self.views.iter().position(|v| v.label == DECIMAL).unwrap_or(0);
         self.wanted = DECIMAL;
     }
-
-    pub fn show(&mut self, message: &str) {
-        self.message = Some(message.into());
-    }
-
-    /// The text above the input line.
-    pub fn status(&self) -> Option<String> {
-        if self.message.is_some() {
-            return self.message.clone();
-        }
-        let view = self.views.get(self.current)?;
-        let form = format!("{} {}/{}", view.label, self.current + 1, self.views.len());
-        let units = self.answer.as_ref().map_or(1, |a| a.units().len());
-        let unit = if units > 1 { format!(", unit {}/{units}", self.unit + 1) } else { String::new() };
-        Some(format!("= {}   [{form}{unit}]", view.text))
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// What is shown, its label, and its position.
+    fn status(s: &Session) -> Option<String> {
+        let view = s.shown()?;
+        Some(format!("{} [{} {}/{}]", view.text, view.label, s.form() + 1, s.views().len()))
+    }
+
     fn labels(s: &mut Session, n: usize) -> Vec<String> {
         (0..n)
             .map(|_| {
-                let status = s.status().unwrap();
+                let shown = status(s).unwrap();
                 s.next();
-                status
+                shown
             })
             .collect()
     }
@@ -168,11 +191,11 @@ mod tests {
         let mut s = Session::new(12);
         let n = s.enter("sqrt(8) + 1/2").unwrap().len();
         let first_round = labels(&mut s, n);
-        assert!(first_round[0].starts_with("= 1/2 + 2√2 "));
-        assert!(first_round[n - 1].starts_with("= 3.32842712474… "));
+        assert!(first_round[0].starts_with("1/2 + 2√2 "));
+        assert!(first_round[n - 1].starts_with("3.32842712474… "));
         assert_eq!(first_round, labels(&mut s, n));
         s.previous();
-        assert_eq!(s.status().unwrap(), first_round[n - 1]);
+        assert_eq!(status(&s).unwrap(), first_round[n - 1]);
     }
 
     #[test]
@@ -192,7 +215,7 @@ mod tests {
         assert!(s.enter("1/0").is_err());
         s.next();
         s.more_digits();
-        assert_eq!(s.status().unwrap(), "error: division by zero");
+        assert_eq!(status(&s), None);
         assert_eq!(s.enter("ans * 3").unwrap()[0].text, "1");
     }
 
@@ -201,28 +224,28 @@ mod tests {
         let mut s = Session::new(12);
         s.enter("pi").unwrap();
         s.more_digits();
-        assert!(s.status().unwrap().starts_with("= 3.14159265358979323846264… "));
+        assert!(status(&s).unwrap().starts_with("3.14159265358979323846264… "));
         s.more_digits();
-        assert!(s.status().unwrap().starts_with("= 3.14159265358979323846264338327950288419716939937… "));
+        assert!(status(&s).unwrap().starts_with("3.14159265358979323846264338327950288419716939937… "));
     }
     #[test]
     fn units_and_forms_cycle_separately() {
         let mut s = Session::new(12);
 
         s.enter("(1/3) km").unwrap();
-        assert!(s.status().unwrap().starts_with("= (1/3) km   [simplest 1/"));
+        assert!(status(&s).unwrap().starts_with("(1/3) km [simplest 1/"));
         s.previous();
-        assert!(s.status().unwrap().starts_with("= 0.333333333333… km   [decimal "));
+        assert!(status(&s).unwrap().starts_with("0.333333333333… km [decimal "));
         s.next_unit();
-        assert!(s.status().unwrap().starts_with("= 333.333333333… m   [decimal "), "{:?}", s.status());
+        assert!(status(&s).unwrap().starts_with("333.333333333… m [decimal "), "{:?}", status(&s));
         s.previous_unit();
-        assert!(s.status().unwrap().starts_with("= 0.333333333333… km "));
-        let first = s.status();
+        assert!(status(&s).unwrap().starts_with("0.333333333333… km "));
+        let first = status(&s);
         let count = s.answer.as_ref().unwrap().units().len();
         for _ in 0..count {
             s.next_unit();
         }
-        assert_eq!(s.status(), first);
+        assert_eq!(status(&s), first);
     }
 
     #[test]
@@ -234,7 +257,7 @@ mod tests {
         assert_eq!(s.enter("ans * 2").unwrap()[0].text, "4000 m");
         s.enter("5").unwrap();
         s.next_unit();
-        assert_eq!(s.status().unwrap(), "= 5   [simplest 1/1]");
+        assert_eq!(status(&s).unwrap(), "5 [simplest 1/1]");
         assert!(s.enter("m = 3").is_err());
     }
     #[test]
@@ -242,14 +265,14 @@ mod tests {
         let mut s = Session::new(12);
         s.enter("1500 m to km").unwrap();
         s.previous();
-        assert!(s.status().unwrap().starts_with("= 1.5 km "));
+        assert!(status(&s).unwrap().starts_with("1.5 km "));
         let count = s.answer.as_ref().unwrap().units().len();
         for _ in 0..count {
             // Whole numbers of metres come between fractions of miles and kilometres.
             s.next_unit();
-            assert!(!s.views[s.current].number.contains('/'), "{:?}", s.status());
+            assert!(!s.views[s.current].number.contains('/'), "{:?}", status(&s));
         }
-        assert!(s.status().unwrap().starts_with("= 1.5 km "));
+        assert!(status(&s).unwrap().starts_with("1.5 km "));
         assert!(s.other_units().iter().all(|line| !line.contains('(') || line.contains(" = ")));
         assert!(s.other_units().contains(&"1500 m".into()));
     }

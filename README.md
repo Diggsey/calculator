@@ -5,10 +5,12 @@ Tab cycles through different ways of writing the same result.
 
     cargo run --release                          # interactive prompt
     cargo run --release -- --all "sqrt(8) + 1/2" # every form, for scripts
+    cargo run --release -p calc-gui              # window
 
 Numbers can have units, as in `60 mph * 30 min to km`, `20 °C to °F` or `30 dBm to W`.
 
-Type `help` at the prompt for keys and functions.
+Type `help` at the prompt for keys and functions. The window has the same keys, and lists
+the functions and units under Reference.
 
 ## How it works
 
@@ -16,6 +18,9 @@ Type `help` at the prompt for keys and functions.
 - `engine/src/quantity.rs` adds dimensions and kinds to numbers, and decides which can be
   combined. Magnitudes are in base units, so nothing below it knows about units.
 - `engine/src/units.rs` lists the units and prefixes, and picks which to show.
+- `engine/src/session.rs` is what a frontend remembers between calculations: stored values
+  and which form and unit of the answer is shown. `cli` and `gui` are both built on it.
+- `gui/src/worker.rs` runs calculations off the thread that draws the window.
 - `engine/src/functions.rs` lists every function and constant, for the parser and for
   frontends to build help or buttons from.
 - `engine/src/canon.rs` reduces it to a sum of products of irreducible parts. This decides

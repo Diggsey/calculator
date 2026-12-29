@@ -1,0 +1,638 @@
+//! The window: past calculations, the answer and its other forms, and somewhere to type.
+
+use crate::worker::{Reply, Request, Worker};
+use eframe::egui::text::{CCursor, CCursorRange};
+use eframe::egui::text_edit::TextEditState;
+use eframe::egui::{
+    Align, Button, CentralPanel, CollapsingHeader, ComboBox, Context, EventFilter, FontDefinitions, FontFamily, FontId, Id, Key, Label,
+    Layout, Modifiers, Panel, RichText, ScrollArea, TextEdit, TextStyle, ThemePreference, Ui, Vec2,
+};
+use engine::functions::{CONSTANTS, FUNCTIONS};
+use engine::units::UNITS;
+use engine::{DEFAULT_DIGITS, Session};
+
+/// Something in the reference panel: what it is called, what it does, and what it types.
+type Item = (&'static str, &'static str, String);
+
+/// A calculation that has been entered.
+struct Entry {
+    input: String,
+    /// `None` until it has been worked out.
+    result: Option<Result<String, String>>,
+}
+
+pub struct App {
+    worker: Worker,
+    /// A copy of the calculator's, as of the last reply.
+    session: Session,
+    entries: Vec<Entry>,
+    /// Requests that haven't been answered yet.
+    waiting: usize,
+    /// Why the last change to the answer couldn't be made.
+    problem: Option<String>,
+    input: String,
+    /// What the current input would give, once that has been worked out.
+    preview: Option<String>,
+    previewed: String,
+    /// Where Up and Down have got to in `entries`, and what was typed before.
+    recalled: Option<(usize, String)>,
+    keypad: bool,
+    reference: bool,
+    search: String,
+}
+
+/// Each key's label and what it types. `|` is where the cursor goes, if not at the end.
+const KEYS: [[(&str, &str); 8]; 4] = [
+    [("sin", "sin(|)"), ("cos", "cos(|)"), ("tan", "tan(|)"), ("7", "7"), ("8", "8"), ("9", "9"), ("÷", " / "), ("Del", "")],
+    [("ln", "ln(|)"), ("√", "sqrt(|)"), ("^", "^"), ("4", "4"), ("5", "5"), ("6", "6"), ("×", " * "), ("(", "(")],
+    [("π", "π"), ("e", "e"), ("!", "!"), ("1", "1"), ("2", "2"), ("3", "3"), ("−", " - "), (")", ")")],
+    [("°", "°"), ("%", "%"), ("ans", "ans"), ("0", "0"), (".", "."), ("to", " to "), ("+", " + "), ("=", "")],
+];
+
+fn input_id() -> Id {
+    Id::unique("input")
+}
+
+fn mono(text: impl Into<String>, size: f32) -> RichText {
+    RichText::new(text).font(FontId::new(size, FontFamily::Monospace))
+}
+
+impl App {
+    pub fn new(ctx: &Context, start: Vec<String>) -> App {
+        ctx.all_styles_mut(|style| {
+            style.spacing.item_spacing = Vec2::new(6.0, 6.0);
+            style.spacing.button_padding = Vec2::new(8.0, 4.0);
+            for (text, size) in [(TextStyle::Body, 14.0), (TextStyle::Button, 14.0), (TextStyle::Small, 11.5)] {
+                style.text_styles.insert(text, FontId::proportional(size));
+            }
+        });
+        // The font for ordinary text has no ∛, for one, but the other does.
+        let mut fonts = FontDefinitions::default();
+        fonts.families.entry(FontFamily::Proportional).or_default().push("Hack".into());
+        ctx.set_fonts(fonts);
+        let wake = ctx.clone();
+        let mut app = App {
+            worker: Worker::new(DEFAULT_DIGITS, move || wake.request_repaint()),
+            session: Session::new(DEFAULT_DIGITS),
+            entries: vec![],
+            waiting: 0,
+            problem: None,
+            input: String::new(),
+            preview: None,
+            previewed: String::new(),
+            recalled: None,
+            keypad: true,
+            reference: false,
+            search: String::new(),
+        };
+        start.into_iter().for_each(|text| app.enter(text));
+        app
+    }
+
+    fn send(&mut self, request: Request) {
+        self.waiting += 1;
+        self.worker.send(request);
+    }
+
+    fn enter(&mut self, text: String) {
+        if text.trim().is_empty() {
+            return;
+        }
+        self.worker.send(Request::Enter(text.clone()));
+        self.waiting += 1;
+        self.entries.push(Entry { input: text, result: None });
+        self.recalled = None;
+    }
+
+    fn receive(&mut self) {
+        while let Ok(Reply { entered, session, error }) = self.worker.replies.try_recv() {
+            self.waiting -= 1;
+            self.session = session;
+            let entry = if entered {
+                self.entries.iter_mut().find(|e| e.result.is_none())
+            } else {
+                // Changes the last answer, which others may be queued behind.
+                self.entries.iter_mut().rfind(|e| e.result.is_some())
+            };
+            if let Some(entry) = entry {
+                match (&error, self.session.shown()) {
+                    (Some(e), _) if entered => entry.result = Some(Err(e.clone())),
+                    (_, Some(view)) => entry.result = Some(Ok(view.text.clone())),
+                    _ => {}
+                }
+            }
+            self.problem = error.filter(|_| !entered);
+            // Stored values may have changed.
+            self.previewed.clear();
+        }
+        while let Ok(preview) = self.worker.previews.try_recv() {
+            if preview.text == self.input {
+                self.preview = preview.result;
+            }
+        }
+        if self.previewed != self.input {
+            self.previewed = self.input.clone();
+            if self.input.trim().is_empty() {
+                self.preview = None;
+            } else {
+                self.worker.preview(self.session.clone(), self.input.clone());
+            }
+        }
+    }
+
+    /// Types something in place of whatever is selected.
+    fn insert(&mut self, ctx: &Context, text: &str) {
+        let mut state = TextEditState::load(ctx, input_id()).unwrap_or_default();
+        let length = self.input.chars().count();
+        let (from, to) = match state.cursor.char_range() {
+            Some(range) => {
+                let range = range.as_sorted_char_range();
+                (range.start.0.min(length), range.end.0.min(length))
+            }
+            None => (length, length),
+        };
+        let chars: Vec<char> = self.input.chars().collect();
+        let (before, after) = (chars[..from].iter().collect::<String>(), chars[to..].iter().collect::<String>());
+        let (left, right) = text.split_once('|').unwrap_or((text, ""));
+        self.input = format!("{before}{left}{right}{after}");
+        let cursor = CCursor::new(from + left.chars().count());
+        state.cursor.set_char_range(Some(CCursorRange::one(cursor)));
+        state.store(ctx, input_id());
+        ctx.memory_mut(|m| m.request_focus(input_id()));
+    }
+
+    fn delete(&mut self, ctx: &Context) {
+        let mut state = TextEditState::load(ctx, input_id()).unwrap_or_default();
+        if let Some(range) = state.cursor.char_range().filter(CCursorRange::is_empty) {
+            let at = range.primary.index.0;
+            state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(at.saturating_sub(1)), CCursor::new(at))));
+            state.store(ctx, input_id());
+        }
+        self.insert(ctx, "");
+    }
+
+    fn replace(&mut self, ctx: &Context, text: String) {
+        let mut state = TextEditState::load(ctx, input_id()).unwrap_or_default();
+        state.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(text.chars().count()))));
+        state.store(ctx, input_id());
+        self.input = text;
+        ctx.memory_mut(|m| m.request_focus(input_id()));
+    }
+
+    fn recall(&mut self, ctx: &Context, back: bool) {
+        let (at, typed) = self.recalled.clone().unwrap_or((self.entries.len(), self.input.clone()));
+        let at = if back { at.saturating_sub(1) } else { at + 1 };
+        let text = match self.entries.get(at) {
+            Some(entry) => entry.input.clone(),
+            None if self.recalled.is_none() => return,
+            None => typed.clone(),
+        };
+        self.recalled = (at < self.entries.len()).then_some((at, typed));
+        self.replace(ctx, text);
+    }
+
+    /// The keys that do something other than type, taken before the input can use them.
+    fn shortcuts(&mut self, ctx: &Context) {
+        if !ctx.memory(|m| m.has_focus(input_id())) {
+            return;
+        }
+        let pressed = |modifiers, key| ctx.input_mut(|i| i.consume_key(modifiers, key));
+        // Those with Shift go first, because it is ignored by the ones without.
+        let changes = [
+            (Modifiers::SHIFT, Key::Tab, Request::PreviousForm),
+            (Modifiers::NONE, Key::Tab, Request::NextForm),
+            (Modifiers::ALT | Modifiers::SHIFT, Key::U, Request::PreviousUnit),
+            (Modifiers::ALT, Key::U, Request::NextUnit),
+            (Modifiers::ALT, Key::M, Request::MoreDigits),
+        ];
+        for (modifiers, key, request) in changes {
+            if pressed(modifiers, key) {
+                self.send(request);
+            }
+        }
+        if pressed(Modifiers::NONE, Key::ArrowUp) {
+            self.recall(ctx, true);
+        }
+        if pressed(Modifiers::NONE, Key::ArrowDown) {
+            self.recall(ctx, false);
+        }
+        if pressed(Modifiers::NONE, Key::Escape) {
+            self.replace(ctx, String::new());
+        }
+        if pressed(Modifiers::NONE, Key::Enter) {
+            let text = std::mem::take(&mut self.input);
+            self.enter(text);
+        }
+    }
+
+    pub fn draw(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        self.shortcuts(&ctx);
+        self.receive();
+        Panel::top("bar").show(ui, |ui| self.bar(ui));
+        if self.reference {
+            Panel::right("reference").default_size(220.0).show(ui, |ui| self.reference(ui));
+        }
+        Panel::bottom("entry").show(ui, |ui| self.entry(ui));
+        CentralPanel::default().show(ui, |ui| self.history(ui));
+        if ctx.memory(|m| m.focused().is_none()) {
+            ctx.memory_mut(|m| m.request_focus(input_id()));
+        }
+    }
+
+    fn bar(&mut self, ui: &mut Ui) {
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.toggle_value(&mut self.keypad, "Keypad");
+            ui.toggle_value(&mut self.reference, "Reference");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let mut theme = ui.ctx().options(|o| o.theme_preference);
+                for (choice, name) in
+                    [(ThemePreference::System, "Auto"), (ThemePreference::Dark, "Dark"), (ThemePreference::Light, "Light")]
+                {
+                    if ui.selectable_value(&mut theme, choice, name).clicked() {
+                        ui.ctx().set_theme(theme);
+                    }
+                }
+                if self.waiting > 0 {
+                    ui.spinner();
+                }
+            });
+        });
+        ui.add_space(4.0);
+    }
+
+    fn history(&mut self, ui: &mut Ui) {
+        if self.entries.is_empty() {
+            ui.centered_and_justified(|ui| {
+                ui.weak("Type a calculation, such as\nsqrt(8) + 1/2\n60 mph * 30 min to km\n20 °C to °F")
+            });
+            return;
+        }
+        let mut reuse = None;
+        ScrollArea::vertical().auto_shrink(false).stick_to_bottom(true).show(ui, |ui| {
+            let last = self.entries.len() - 1;
+            for (i, entry) in self.entries.iter().enumerate() {
+                let input = Button::new(mono(&entry.input, 13.0).weak()).frame(false).wrap();
+                if ui.add(input).on_hover_text("Edit this").clicked() {
+                    reuse = Some(entry.input.clone());
+                }
+                let size = if i == last { 22.0 } else { 16.0 };
+                match &entry.result {
+                    None => {
+                        ui.weak("Working…");
+                    }
+                    Some(Err(e)) => {
+                        ui.add(Label::new(RichText::new(e).color(ui.visuals().error_fg_color)).wrap());
+                    }
+                    Some(Ok(text)) => {
+                        let result = Button::new(mono(text, size).strong()).frame(false).wrap();
+                        if ui.add(result).on_hover_text("Copy").clicked() {
+                            ui.ctx().copy_text(text.clone());
+                        }
+                    }
+                }
+                if i < last {
+                    ui.separator();
+                }
+            }
+        });
+        if let Some(text) = reuse {
+            self.replace(&ui.ctx().clone(), text);
+        }
+    }
+
+    /// Ways to change how the answer is shown.
+    fn choices(&mut self, ui: &mut Ui) {
+        let mut request = None;
+        ui.horizontal(|ui| {
+            let units = self.session.units();
+            if units.len() > 1 {
+                let name = |unit: &str| if unit.is_empty() { "no unit".to_string() } else { unit.to_string() };
+                let combo = ComboBox::from_id_salt("unit").selected_text(name(&units[self.session.unit()]));
+                combo.show_ui(ui, |ui| {
+                    for (i, unit) in units.iter().enumerate() {
+                        if ui.selectable_label(i == self.session.unit(), name(unit)).clicked() {
+                            request = Some(Request::Unit(i));
+                        }
+                    }
+                });
+            }
+            if ui.button("More digits").on_hover_text("Alt+M").clicked() {
+                request = Some(Request::MoreDigits);
+            }
+            if let Some(problem) = &self.problem {
+                ui.add(Label::new(RichText::new(problem).color(ui.visuals().error_fg_color)).wrap());
+            }
+        });
+        ScrollArea::vertical().id_salt("forms").max_height(130.0).auto_shrink([false, true]).show(ui, |ui| {
+            for (i, view) in self.session.views().iter().enumerate() {
+                ui.horizontal(|ui| {
+                    let left = Layout::left_to_right(Align::Center);
+                    ui.allocate_ui_with_layout(Vec2::new(105.0, 18.0), left, |ui| {
+                        ui.set_min_width(105.0);
+                        ui.label(RichText::new(view.label).small().weak());
+                    });
+                    let text = Button::selectable(i == self.session.form(), mono(&view.text, 13.0)).truncate();
+                    if ui.add(text).clicked() {
+                        request = Some(Request::Form(i));
+                    }
+                });
+            }
+        });
+        if let Some(request) = request {
+            self.send(request);
+        }
+    }
+
+    fn entry(&mut self, ui: &mut Ui) {
+        ui.add_space(6.0);
+        if !self.session.views().is_empty() {
+            self.choices(ui);
+            ui.separator();
+        }
+        let preview = self.preview.as_deref().filter(|_| !self.input.trim().is_empty());
+        let preview = preview.map_or(String::new(), |p| format!("= {p}"));
+        ui.add(Label::new(mono(preview, 13.0).weak()).truncate());
+        let edit = TextEdit::singleline(&mut self.input)
+            .id(input_id())
+            .font(FontId::monospace(18.0))
+            .hint_text("Type a calculation")
+            .margin(Vec2::new(8.0, 8.0))
+            .desired_width(f32::INFINITY)
+            // Tab and Escape have other uses here than leaving the input.
+            .event_filter(EventFilter { tab: true, escape: true, horizontal_arrows: true, vertical_arrows: true });
+        if ui.add(edit).changed() {
+            self.recalled = None;
+        }
+        if self.keypad {
+            self.keys(ui);
+        }
+        ui.add_space(6.0);
+    }
+
+    fn keys(&mut self, ui: &mut Ui) {
+        let gap = ui.spacing().item_spacing.x;
+        let columns = KEYS[0].len() as f32;
+        let size = Vec2::new((ui.available_width() - gap * (columns - 1.0)) / columns, 32.0);
+        let mut pressed = None;
+        // The keys can get narrow, and are centred anyway.
+        ui.spacing_mut().button_padding.x = 0.0;
+        for row in &KEYS {
+            ui.horizontal(|ui| {
+                for key in row {
+                    let mut button = Button::new(mono(key.0, 15.0)).min_size(size);
+                    if key.0 == "=" {
+                        button = button.fill(ui.visuals().selection.bg_fill);
+                    }
+                    if ui.add_sized(size, button).clicked() {
+                        pressed = Some(*key);
+                    }
+                }
+            });
+        }
+        let ctx = ui.ctx().clone();
+        match pressed {
+            Some(("=", _)) => {
+                let text = std::mem::take(&mut self.input);
+                self.enter(text);
+            }
+            Some(("Del", _)) => self.delete(&ctx),
+            Some((_, text)) => self.insert(&ctx, text),
+            None => {}
+        }
+    }
+
+    /// Everything that can be used by name. Clicking one types it.
+    fn reference(&mut self, ui: &mut Ui) {
+        ui.add_space(6.0);
+        ui.add(TextEdit::singleline(&mut self.search).hint_text("Search").desired_width(f32::INFINITY));
+        let wanted = self.search.to_lowercase();
+        let found = |texts: &[&str]| texts.iter().any(|t| t.to_lowercase().contains(&wanted));
+        let functions = FUNCTIONS
+            .iter()
+            .filter(|f| found(&[f.usage, f.about]) || found(f.aliases))
+            .map(|f| (f.usage, f.about, format!("{}(|)", f.name)));
+        let constants = CONSTANTS
+            .iter()
+            .filter(|c| found(&[c.name, c.about]) || found(c.aliases))
+            .map(|c| (c.name, c.about, c.name.to_string()));
+        let units = UNITS
+            .iter()
+            .filter(|u| found(&[u.symbol, u.name]) || found(u.aliases))
+            .map(|u| (u.symbol, u.name, format!(" {}", u.symbol)));
+        let sections: [(&str, Vec<Item>); 3] =
+            [("Functions", functions.collect()), ("Constants", constants.collect()), ("Units", units.collect())];
+        let mut chosen = None;
+        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            for (heading, rows) in &sections {
+                if rows.is_empty() {
+                    continue;
+                }
+                // A search opens every section with something in it.
+                let open = (!wanted.is_empty()).then_some(true);
+                CollapsingHeader::new(*heading).default_open(true).open(open).show(ui, |ui| {
+                    for (name, about, text) in rows {
+                        let row = ui.add(Button::new(mono(*name, 13.0)).frame(false));
+                        if row.clicked() {
+                            chosen = Some(text.clone());
+                        }
+                        ui.add(Label::new(RichText::new(*about).small().weak()).wrap());
+                    }
+                });
+            }
+        });
+        if let Some(text) = chosen {
+            self.insert(&ui.ctx().clone(), &text);
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+        self.draw(ui);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::{Event, RawInput, Rect, pos2};
+    use std::time::Instant;
+
+    /// The app without a window.
+    struct Screen {
+        ctx: Context,
+        app: App,
+    }
+
+    impl Screen {
+        fn new(start: &[&str]) -> Screen {
+            let ctx = Context::default();
+            let app = App::new(&ctx, start.iter().map(|s| s.to_string()).collect());
+            let mut screen = Screen { ctx, app };
+            screen.settle();
+            screen
+        }
+
+        fn frame(&mut self, events: Vec<Event>) {
+            let screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), Vec2::new(520.0, 720.0)));
+            let input = RawInput { screen_rect, events, ..Default::default() };
+            let mut output = self.ctx.run_ui(input, |ui| self.app.draw(ui));
+            // There is nothing to upload them to.
+            output.textures_delta.clear();
+        }
+
+        /// Draws until everything asked for has been worked out.
+        fn settle(&mut self) {
+            let start = Instant::now();
+            self.frame(vec![]);
+            self.frame(vec![]);
+            while self.app.waiting > 0 {
+                assert!(start.elapsed().as_secs() < 20, "no reply");
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                self.frame(vec![]);
+            }
+        }
+
+        fn write(&mut self, text: &str) {
+            self.frame(vec![Event::Text(text.into())]);
+        }
+
+        fn press(&mut self, modifiers: Modifiers, key: Key) {
+            let event = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
+            self.frame(vec![Event::ModifiersChanged(modifiers), event(true)]);
+            self.frame(vec![event(false), Event::ModifiersChanged(Modifiers::NONE)]);
+            self.settle();
+        }
+
+        fn enter(&mut self, text: &str) {
+            self.write(text);
+            self.press(Modifiers::NONE, Key::Enter);
+        }
+
+        fn last(&self) -> &str {
+            match &self.app.entries.last().unwrap().result {
+                Some(Ok(text) | Err(text)) => text,
+                None => panic!("not worked out"),
+            }
+        }
+    }
+
+    #[test]
+    fn typing_and_entering() {
+        let mut s = Screen::new(&[]);
+        s.enter("sqrt(8) + 1/2");
+        assert_eq!((s.last(), s.app.input.as_str()), ("1/2 + 2√2", ""));
+        s.enter("ans * 2");
+        assert_eq!(s.last(), "1 + 4√2");
+        s.enter("1/0");
+        assert_eq!(s.last(), "division by zero");
+        // The earlier answers stay as they were.
+        assert_eq!(s.app.entries[1].result, Some(Ok("1 + 4√2".into())));
+    }
+
+    #[test]
+    fn expressions_to_start_with() {
+        let s = Screen::new(&["x = 3/4", "x + 1/4", "20 °C to °F"]);
+        let results: Vec<_> = s.app.entries.iter().map(|e| e.result.clone().unwrap().unwrap()).collect();
+        assert_eq!(results, ["3/4", "1", "68 °F"]);
+    }
+
+    #[test]
+    fn keys_change_the_answer() {
+        let mut s = Screen::new(&["(1/3) km"]);
+        s.press(Modifiers::SHIFT, Key::Tab);
+        assert_eq!(s.last(), "0.333333333333… km");
+        s.press(Modifiers::ALT, Key::U);
+        assert_eq!(s.last(), "333.333333333… m");
+        s.press(Modifiers::ALT | Modifiers::SHIFT, Key::U);
+        assert_eq!(s.last(), "0.333333333333… km");
+        s.press(Modifiers::NONE, Key::Tab);
+        assert_eq!(s.last(), "(1/3) km");
+        s.press(Modifiers::ALT, Key::M);
+        assert_eq!(s.last(), "0.333333333333333333333333… km");
+        assert_eq!(s.app.input, "");
+    }
+
+    #[test]
+    fn earlier_calculations_come_back() {
+        let mut s = Screen::new(&["1 + 1", "2 + 2"]);
+        s.write("5");
+        s.press(Modifiers::NONE, Key::ArrowUp);
+        assert_eq!(s.app.input, "2 + 2");
+        s.press(Modifiers::NONE, Key::ArrowUp);
+        s.press(Modifiers::NONE, Key::ArrowUp);
+        assert_eq!(s.app.input, "1 + 1");
+        s.press(Modifiers::NONE, Key::ArrowDown);
+        s.press(Modifiers::NONE, Key::ArrowDown);
+        assert_eq!(s.app.input, "5");
+        s.write("0");
+        assert_eq!(s.app.input, "50");
+    }
+
+    #[test]
+    fn buttons_type_at_the_cursor() {
+        let mut s = Screen::new(&[]);
+        let ctx = s.ctx.clone();
+        for text in ["sqrt(|)", "1", "6"] {
+            s.app.insert(&ctx, text);
+            s.settle();
+        }
+        assert_eq!(s.app.input, "sqrt(16)");
+        s.app.delete(&ctx);
+        s.settle();
+        s.write("8");
+        s.press(Modifiers::NONE, Key::Enter);
+        assert_eq!((s.app.entries[0].input.as_str(), s.last()), ("sqrt(18)", "3√2"));
+    }
+
+    #[test]
+    fn a_preview_changes_nothing() {
+        let mut s = Screen::new(&["x = 2"]);
+        s.write("x = 5");
+        let start = Instant::now();
+        while s.app.preview.is_none() {
+            assert!(start.elapsed().as_secs() < 20, "no preview");
+            s.frame(vec![]);
+        }
+        assert_eq!(s.app.preview.as_deref(), Some("5"));
+        s.press(Modifiers::NONE, Key::Escape);
+        s.enter("x");
+        assert_eq!(s.last(), "2");
+    }
+
+    #[test]
+    fn a_unit_that_does_not_fit_is_explained() {
+        let mut s = Screen::new(&["0 W"]);
+        let unit = s.app.session.units().iter().position(|u| u == "dBm").unwrap();
+        s.app.send(Request::Unit(unit));
+        s.settle();
+        assert_eq!(s.last(), "0 W");
+        assert_eq!(s.app.problem.as_deref(), Some("only something above zero can be converted to dBm"));
+    }
+
+    #[test]
+    fn the_reference_panel_can_be_searched() {
+        let mut s = Screen::new(&["pi"]);
+        s.app.reference = true;
+        for search in ["", "root", "celsius", "nothing like this"] {
+            s.app.search = search.into();
+            s.settle();
+        }
+    }
+
+    /// Anything missing would be drawn as an empty box.
+    #[test]
+    fn the_fonts_have_every_symbol() {
+        let s = Screen::new(&[]);
+        let mut text = "√∛πφτ·×÷−≈…⁰¹²³⁴⁵⁶⁷⁸⁹⁻".to_string();
+        UNITS.iter().for_each(|u| text += u.symbol);
+        engine::units::PREFIXES.iter().for_each(|p| text += p.symbol);
+        KEYS.iter().flatten().for_each(|k| text += k.0);
+        for font in [FontId::monospace(14.0), FontId::proportional(14.0)] {
+            let missing: String = text.chars().filter(|c| !s.ctx.fonts_mut(|f| f.has_glyph(&font, *c))).collect();
+            assert_eq!(missing, "", "{font:?}");
+        }
+    }
+}

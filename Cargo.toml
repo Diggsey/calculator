@@ -1,5 +1,7 @@
 [workspace]
-members = ["engine", "cli"]
+members = ["engine", "cli", "gui"]
+# So that `cargo run` means the command line.
+default-members = ["engine", "cli"]
 resolver = "3"
 
 # The random tests do a lot of arithmetic, and take several times longer unoptimised.
