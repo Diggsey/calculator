@@ -10,7 +10,8 @@ Tab cycles through different ways of writing the same result.
 Numbers can have units, as in `60 mph * 30 min to km`, `20 °C to °F` or `30 dBm to W`.
 
 Type `help` at the prompt for keys and functions. The window has the same keys, and lists
-the functions and units under Reference. It keeps its history and stored values when closed.
+the functions and units under Reference. Its Simple and Advanced modes differ only in what
+is on show: anything can be typed in either. It keeps its history and stored values when closed.
 
 ## How it works
 
@@ -22,6 +23,7 @@ the functions and units under Reference. It keeps its history and stored values 
   and which form and unit of the answer is shown. `cli` and `gui` are both built on it.
 - `engine/src/math.rs` reads a calculation or an answer as a layout of fractions, powers and
   roots, for a frontend to draw. `gui/src/typeset.rs` draws it.
+- `gui/src/keypad.rs` lists the keys in each mode.
 - `gui/src/worker.rs` runs calculations off the thread that draws the window.
 - `engine/src/functions.rs` lists every function and constant, for the parser and for
   frontends to build help or buttons from.

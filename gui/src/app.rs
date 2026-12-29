@@ -1,12 +1,15 @@
 //! The window: past calculations, the answer and its other forms, and somewhere to type.
 
+use crate::keypad::{self, Mode, Press};
+use crate::theme;
 use crate::typeset::{self, Style};
 use crate::worker::{Reply, Request, Worker};
 use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::text_edit::TextEditState;
 use eframe::egui::{
-    Align, Button, CentralPanel, CollapsingHeader, ComboBox, Context, EventFilter, FontDefinitions, FontFamily, FontId, Id, Key, Label,
-    Layout, Modifiers, Panel, RichText, ScrollArea, TextEdit, TextStyle, ThemePreference, Ui, Vec2,
+    Align, Button, CentralPanel, CollapsingHeader, ComboBox, Context, EventFilter, FontDefinitions, FontFamily, FontId,
+    Frame, Id, Key, Label,
+    Layout, Modifiers, Panel, RichText, ScrollArea, Stroke, TextEdit, TextStyle, ThemePreference, Ui, Vec2,
 };
 use engine::functions::{CONSTANTS, FUNCTIONS};
 use engine::units::UNITS;
@@ -59,6 +62,15 @@ fn decimal(views: &[View]) -> Option<String> {
     Some(view.input.clone()).filter(|x| !x.is_empty())
 }
 
+/// The decimal, or if that is what is shown, the simplest of the others.
+fn other_form(session: &Session) -> Option<usize> {
+    let views = session.views();
+    let decimal = views.iter().position(|v| v.label == "decimal");
+    let decimal = decimal.or((is_decimal(&views.first()?.number)).then_some(0))?;
+    let other = if session.form() != decimal { decimal } else { (decimal == 0) as usize };
+    (other < views.len()).then_some(other)
+}
+
 fn is_decimal(number: &str) -> bool {
     number.chars().all(|c| c.is_ascii_digit() || "-.".contains(c))
 }
@@ -106,7 +118,10 @@ pub struct Saved {
     entries: Vec<Entry>,
     /// Stored values, as the engine writes them.
     values: String,
+    mode: Mode,
     hide_keypad: bool,
+    /// Whether the display is light on dark.
+    night: bool,
     reference: bool,
 }
 
@@ -131,20 +146,18 @@ pub struct App {
     previewed: String,
     /// Where Up and Down have got to in `entries`, and what was typed before.
     recalled: Option<(usize, String)>,
+    mode: Mode,
     keypad: bool,
+    night: bool,
+    /// Whether the next key does what is written above it.
+    shift: bool,
     reference: bool,
     search: String,
     /// What was copied, and when.
     copied: Option<(String, f64)>,
+    /// The heights of the keys and of the input, when last drawn.
+    heights: Vec2,
 }
-
-/// Each key's label and what it types. `|` is where the cursor goes, if not at the end.
-const KEYS: [[(&str, &str); 8]; 4] = [
-    [("sin", "sin(|)"), ("cos", "cos(|)"), ("tan", "tan(|)"), ("7", "7"), ("8", "8"), ("9", "9"), ("÷", " / "), ("Del", "")],
-    [("ln", "ln(|)"), ("√", "sqrt(|)"), ("^", "^"), ("4", "4"), ("5", "5"), ("6", "6"), ("×", " * "), ("(", "(")],
-    [("π", "π"), ("e", "e"), ("!", "!"), ("1", "1"), ("2", "2"), ("3", "3"), ("−", " - "), (")", ")")],
-    [("°", "°"), ("%", "%"), ("ans", "ans"), ("0", "0"), (".", "."), ("to", " to "), ("+", " + "), ("=", "")],
-];
 
 fn input_id() -> Id {
     Id::unique("input")
@@ -161,7 +174,10 @@ impl App {
     }
 
     pub fn new(ctx: &Context, saved: Saved, start: Vec<String>) -> App {
+        // The case is dark whatever the system is.
+        ctx.set_theme(ThemePreference::Dark);
         ctx.all_styles_mut(|style| {
+            style.visuals = theme::case();
             style.spacing.item_spacing = Vec2::new(6.0, 6.0);
             style.spacing.button_padding = Vec2::new(8.0, 4.0);
             for (text, size) in [(TextStyle::Body, 14.0), (TextStyle::Button, 14.0), (TextStyle::Small, 11.5)] {
@@ -184,10 +200,14 @@ impl App {
             preview: None,
             previewed: String::new(),
             recalled: None,
+            mode: saved.mode,
             keypad: !saved.hide_keypad,
+            night: saved.night,
+            shift: false,
             reference: saved.reference,
             search: String::new(),
             copied: None,
+            heights: Vec2::ZERO,
         };
         if !saved.values.is_empty() {
             app.send(Request::Restore(saved.values));
@@ -199,7 +219,14 @@ impl App {
     fn saved(&self) -> Saved {
         // Something still being worked out would never be finished.
         let entries = self.entries.iter().filter(|e| e.result.is_some()).cloned().collect();
-        Saved { entries, values: self.values.clone(), hide_keypad: !self.keypad, reference: self.reference }
+        Saved {
+            entries,
+            values: self.values.clone(),
+            mode: self.mode,
+            hide_keypad: !self.keypad,
+            night: self.night,
+            reference: self.reference,
+        }
     }
 
     /// Forgets every calculation, and the stored values too unless they are to be kept.
@@ -311,6 +338,47 @@ impl App {
         self.insert(ctx, "");
     }
 
+    fn move_cursor(&mut self, ctx: &Context, right: bool) {
+        let mut state = TextEditState::load(ctx, input_id()).unwrap_or_default();
+        let length = self.input.chars().count();
+        let at = state.cursor.char_range().map_or(length, |r| r.primary.index.0.min(length));
+        let at = if right { (at + 1).min(length) } else { at.saturating_sub(1) };
+        state.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(at))));
+        state.store(ctx, input_id());
+    }
+
+    fn press(&mut self, ctx: &Context, press: Press) {
+        self.shift = press == Press::Shift && !self.shift;
+        match press {
+            Press::Type(text) => self.insert(ctx, text),
+            Press::Delete => self.delete(ctx),
+            Press::Clear => self.replace(ctx, String::new()),
+            Press::Up => self.recall(ctx, true),
+            Press::Down => self.recall(ctx, false),
+            Press::MoreDigits => self.send(Request::MoreDigits),
+            Press::Left => self.move_cursor(ctx, false),
+            Press::Right => self.move_cursor(ctx, true),
+            Press::Enter => {
+                let text = std::mem::take(&mut self.input);
+                self.enter(text);
+            }
+            Press::Store => {
+                let text = std::mem::take(&mut self.input);
+                let text = if text.trim().is_empty() { "ans" } else { text.trim() };
+                // It might be stored as something else already.
+                self.enter(if text.contains('=') { text.into() } else { format!("x = {text}") });
+            }
+            Press::Decimal => {
+                if let Some(form) = other_form(&self.session) {
+                    self.send(Request::Form(form));
+                }
+            }
+            Press::NextUnit => self.send(Request::NextUnit),
+            Press::Shift => {}
+        }
+        ctx.memory_mut(|m| m.request_focus(input_id()));
+    }
+
     fn replace(&mut self, ctx: &Context, text: String) {
         let mut state = TextEditState::load(ctx, input_id()).unwrap_or_default();
         state.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(text.chars().count()))));
@@ -370,11 +438,31 @@ impl App {
         self.shortcuts(&ctx);
         self.receive();
         Panel::top("bar").show(ui, |ui| self.bar(ui));
-        if self.reference {
+        if self.reference && self.mode == Mode::Advanced {
             Panel::right("reference").default_size(220.0).show(ui, |ui| self.reference(ui));
         }
-        Panel::bottom("entry").show(ui, |ui| self.entry(ui));
-        CentralPanel::default().show(ui, |ui| self.history(ui));
+        let mut heights = Vec2::ZERO;
+        if self.keypad {
+            let keys = Panel::bottom("keys").show_separator_line(false).show(ui, |ui| self.keys(ui));
+            heights.x = keys.response.rect.height();
+        }
+        let case = Frame::NONE.fill(theme::CASE).inner_margin(10.0);
+        CentralPanel::default().frame(case).show(ui, |ui| {
+            let visuals = theme::display(self.night);
+            let bezel = Stroke::new(3.0, theme::EDGE);
+            let glass = Frame::NONE.fill(visuals.panel_fill).stroke(bezel).corner_radius(5.0).inner_margin(8.0);
+            glass.show(ui, |ui| {
+                *ui.visuals_mut() = visuals;
+                let entry = Panel::bottom("entry").frame(Frame::NONE).show_separator_line(false);
+                heights.y = entry.show(ui, |ui| self.entry(ui, heights.x)).response.rect.height();
+                CentralPanel::default().frame(Frame::NONE).show(ui, |ui| self.history(ui));
+            });
+        });
+        if (heights - self.heights).abs().max_elem() > 0.5 {
+            // They were put where the last ones would have fitted, so do it again before it is seen.
+            self.heights = heights;
+            ctx.request_discard("the keys moved");
+        }
         if ctx.memory(|m| m.focused().is_none()) {
             ctx.memory_mut(|m| m.request_focus(input_id()));
         }
@@ -383,8 +471,15 @@ impl App {
     fn bar(&mut self, ui: &mut Ui) {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            ui.toggle_value(&mut self.keypad, "Keypad");
-            ui.toggle_value(&mut self.reference, "Reference");
+            for (mode, name) in [(Mode::Simple, "Simple"), (Mode::Advanced, "Advanced")] {
+                if ui.selectable_value(&mut self.mode, mode, name).clicked() {
+                    self.shift = false;
+                }
+            }
+            ui.separator();
+            if self.mode == Mode::Advanced {
+                ui.toggle_value(&mut self.reference, "Reference");
+            }
             // Not while something is being worked out, as it would come back afterwards.
             ui.add_enabled_ui(self.waiting == 0, |ui| {
                 ui.menu_button("Clear", |ui| {
@@ -397,14 +492,10 @@ impl App {
                 });
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let mut theme = ui.ctx().options(|o| o.theme_preference);
-                for (choice, name) in
-                    [(ThemePreference::System, "Auto"), (ThemePreference::Dark, "Dark"), (ThemePreference::Light, "Light")]
-                {
-                    if ui.selectable_value(&mut theme, choice, name).clicked() {
-                        ui.ctx().set_theme(theme);
-                    }
-                }
+                ui.menu_button("View", |ui| {
+                    ui.checkbox(&mut self.keypad, "Keypad");
+                    ui.checkbox(&mut self.night, "Dark display");
+                });
                 if self.waiting > 0 {
                     ui.spinner();
                 }
@@ -421,9 +512,11 @@ impl App {
 
     fn history(&mut self, ui: &mut Ui) {
         if self.entries.is_empty() {
-            ui.centered_and_justified(|ui| {
-                ui.weak("Type a calculation, such as\nsqrt(8) + 1/2\n60 mph * 30 min to km\n20 °C to °F")
-            });
+            let examples = match self.mode {
+                Mode::Simple => "Type a calculation, such as\n12.50 * 4 + 3",
+                Mode::Advanced => "Type a calculation, such as\nsqrt(8) + 1/2\n60 mph * 30 min to km\n20 °C to °F",
+            };
+            ui.centered_and_justified(|ui| ui.weak(examples));
             return;
         }
         let mut action = None;
@@ -438,7 +531,11 @@ impl App {
                 if input.on_hover_text("Click to edit, right-click for more").clicked() {
                     action = Some(Action::Edit(entry.input.clone()));
                 }
-                let size = if i == last { 23.0 } else { 17.0 };
+                let size = match (i == last, self.mode) {
+                    (true, Mode::Simple) => 32.0,
+                    (true, Mode::Advanced) => 23.0,
+                    (false, _) => 17.0,
+                };
                 match &entry.result {
                     None => {
                         ui.weak("Working…");
@@ -465,7 +562,7 @@ impl App {
     }
 
     /// Ways to change how the answer is shown.
-    fn choices(&mut self, ui: &mut Ui) {
+    fn choices(&mut self, ui: &mut Ui, height: f32) {
         let (mut request, mut action) = (None, None);
         ui.horizontal(|ui| {
             let units = self.session.units();
@@ -484,7 +581,7 @@ impl App {
                 request = Some(Request::MoreDigits);
             }
         });
-        ScrollArea::vertical().id_salt("forms").max_height(190.0).auto_shrink([false, true]).show(ui, |ui| {
+        ScrollArea::vertical().id_salt("forms").max_height(height).auto_shrink([false, true]).show(ui, |ui| {
             for (i, view) in self.session.views().iter().enumerate() {
                 ui.horizontal(|ui| {
                     let left = Layout::left_to_right(Align::Center);
@@ -516,13 +613,16 @@ impl App {
         }
     }
 
-    fn entry(&mut self, ui: &mut Ui) {
-        ui.add_space(6.0);
+    /// `keys` is how much of the window the keys take.
+    fn entry(&mut self, ui: &mut Ui, keys: f32) {
         if let Some(problem) = &self.problem {
             ui.add(Label::new(RichText::new(problem).color(ui.visuals().error_fg_color)).wrap());
         }
-        if !self.session.views().is_empty() {
-            self.choices(ui);
+        // Some of the history has to fit as well. In a small window there are still the keys.
+        let room = ui.ctx().content_rect().height() - keys - 320.0;
+        if self.mode == Mode::Advanced && !self.session.views().is_empty() && room > 40.0 {
+            ui.separator();
+            self.choices(ui, room.min(190.0));
             ui.separator();
         }
         let preview = self.preview.as_deref().filter(|_| !self.input.trim().is_empty());
@@ -538,7 +638,7 @@ impl App {
         });
         let edit = TextEdit::singleline(&mut self.input)
             .id(input_id())
-            .font(FontId::monospace(18.0))
+            .font(FontId::monospace(if self.mode == Mode::Simple { 24.0 } else { 18.0 }))
             .hint_text("Type a calculation")
             .margin(Vec2::new(8.0, 8.0))
             .desired_width(f32::INFINITY)
@@ -547,42 +647,14 @@ impl App {
         if ui.add(edit).changed() {
             self.recalled = None;
         }
-        if self.keypad {
-            self.keys(ui);
-        }
-        ui.add_space(6.0);
     }
 
     fn keys(&mut self, ui: &mut Ui) {
-        let gap = ui.spacing().item_spacing.x;
-        let columns = KEYS[0].len() as f32;
-        let size = Vec2::new((ui.available_width() - gap * (columns - 1.0)) / columns, 32.0);
-        let mut pressed = None;
-        // The keys can get narrow, and are centred anyway.
-        ui.spacing_mut().button_padding.x = 0.0;
-        for row in &KEYS {
-            ui.horizontal(|ui| {
-                for key in row {
-                    let mut button = Button::new(mono(key.0, 15.0)).min_size(size);
-                    if key.0 == "=" {
-                        button = button.fill(ui.visuals().selection.bg_fill);
-                    }
-                    if ui.add_sized(size, button).clicked() {
-                        pressed = Some(*key);
-                    }
-                }
-            });
+        let window = ui.ctx().content_rect().height();
+        if let Some(press) = keypad::show(ui, self.mode, self.shift, window) {
+            self.press(&ui.ctx().clone(), press);
         }
-        let ctx = ui.ctx().clone();
-        match pressed {
-            Some(("=", _)) => {
-                let text = std::mem::take(&mut self.input);
-                self.enter(text);
-            }
-            Some(("Del", _)) => self.delete(&ctx),
-            Some((_, text)) => self.insert(&ctx, text),
-            None => {}
-        }
+        ui.add_space(6.0);
     }
 
     /// Everything that can be used by name. Clicking one types it.
@@ -644,7 +716,7 @@ impl eframe::App for App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eframe::egui::{Event, RawInput, Rect, pos2};
+    use eframe::egui::{Event, PointerButton, RawInput, Rect, pos2};
     use std::time::Instant;
 
     /// The app without a window.
@@ -751,13 +823,14 @@ mod tests {
     fn closing_and_opening_again() {
         let mut s = Screen::new(&["x = sqrt(2) km", "1/0", "2 W to dBm"]);
         s.app.keypad = false;
+        s.app.mode = Mode::Simple;
         s.press(Modifiers::ALT, Key::U);
         let mut storage = Memory::default();
         eframe::App::save(&mut s.app, &mut storage);
 
         let mut again = Screen::reopened(App::load(Some(&storage)), &[]);
         assert_eq!(again.app.problem, None);
-        assert!(!again.app.keypad);
+        assert!(!again.app.keypad && again.app.mode == Mode::Simple);
         for (old, new) in s.app.entries.iter().zip(&again.app.entries) {
             assert_eq!((&old.input, &old.result), (&new.input, &new.result));
         }
@@ -920,6 +993,94 @@ mod tests {
         assert_eq!((s.app.entries[0].input.as_str(), s.last()), ("sqrt(18)", "3√2"));
     }
 
+    /// Clicks a key by what is written on it.
+    fn click(s: &mut Screen, label: &str) {
+        // Positions are as of the frame before, and an answer may have moved the keys since.
+        s.frame(vec![]);
+        let pos = s.ctx.read_response(keypad::key_id(label)).unwrap_or_else(|| panic!("no key {label}")).rect.center();
+        let button = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        s.frame(vec![Event::PointerMoved(pos), button(true)]);
+        s.frame(vec![button(false)]);
+        s.settle();
+    }
+
+    #[test]
+    fn clicking_keys() {
+        for mode in [Mode::Simple, Mode::Advanced] {
+            let mut s = Screen::reopened(Saved { mode, ..Saved::default() }, &[]);
+            ["1", "2", "Del", "÷", "3", "="].iter().for_each(|key| click(&mut s, key));
+            assert_eq!((s.app.entries[0].input.as_str(), s.last()), ("1 / 3", "1/3"));
+            click(&mut s, "decimal");
+            assert_eq!(s.last(), "0.333333333333…");
+            click(&mut s, "decimal");
+            assert_eq!(s.last(), "1/3");
+            ["5", "÷", "2", "=", "decimal"].iter().for_each(|key| click(&mut s, key));
+            assert_eq!(s.last(), "2 1/2");
+            click(&mut s, "decimal");
+            assert_eq!(s.last(), "2.5");
+            ["7", "=", "decimal", "4", "AC"].iter().for_each(|key| click(&mut s, key));
+            assert_eq!((s.last(), s.app.input.as_str()), ("7", ""));
+        }
+        let mut s = Screen::new(&[]);
+        // Shift lasts for one key.
+        ["Shift", "sin", "1", "▶", "+", "sin", "0", "="].iter().for_each(|key| click(&mut s, key));
+        assert_eq!((s.app.entries[0].input.as_str(), s.last()), ("asin(1) + sin(0)", "(π/2) rad"));
+        ["Shift", "x", "2", "×", "x", "="].iter().for_each(|key| click(&mut s, key));
+        assert_eq!((s.app.entries[1].input.as_str(), s.last()), ("x = ans", "π rad"));
+        ["▲", "▲", "▼", "◀", "Del"].iter().for_each(|key| click(&mut s, key));
+        assert_eq!(s.app.input, "2 *x");
+        ["AC", "Shift", "Shift", "sin"].iter().for_each(|key| click(&mut s, key));
+        assert_eq!(s.app.input, "sin()");
+    }
+
+    #[test]
+    fn every_function_has_a_key() {
+        let typed = |mode| -> Vec<&str> {
+            let faces = keypad::faces(mode).into_iter();
+            faces.filter_map(|(_, press)| if let Press::Type(text) = press { Some(text) } else { None }).collect()
+        };
+        let keys = typed(Mode::Advanced);
+        let has = |name: &str| keys.iter().any(|k| k.split('(').next().unwrap().trim() == name);
+        for f in FUNCTIONS {
+            assert!(has(f.name), "no key for {}", f.name);
+        }
+        for c in CONSTANTS {
+            assert!(has(c.name) || c.aliases.iter().any(|a| has(a)), "no key for {}", c.name);
+        }
+        assert!(typed(Mode::Simple).iter().all(|k| !k.contains(char::is_alphabetic)));
+        // Everything in the simple mode is in the other one too.
+        assert!(typed(Mode::Simple).iter().all(|k| keys.contains(k)));
+    }
+
+    #[test]
+    fn modes_change_only_what_is_shown() {
+        let texts = ["x = 60 mph", "x * 30 min to km", "sin(pi/7)^2", "1/0", "20% * 5"];
+        let run = |mode| {
+            let mut s = Screen::reopened(Saved { mode, ..Saved::default() }, &texts);
+            s.press(Modifiers::ALT, Key::U);
+            s.press(Modifiers::NONE, Key::Tab);
+            s.enter("ans + 1");
+            let results: Vec<_> = s.app.entries.iter().map(|e| (e.result.clone(), e.exact.clone(), e.decimal.clone())).collect();
+            (results, s.app.values.clone())
+        };
+        assert_eq!(run(Mode::Simple), run(Mode::Advanced));
+        // Changing it keeps everything, including what is half typed.
+        let mut s = Screen::new(&["1/3"]);
+        s.app.reference = true;
+        s.write("2 +");
+        for mode in [Mode::Simple, Mode::Advanced] {
+            s.app.mode = mode;
+            // Right from the first frame, which is the one that the second can tell us about.
+            s.frame(vec![]);
+            s.frame(vec![]);
+            assert_eq!((s.app.input.as_str(), s.last(), s.app.reference), ("2 +", "1/3", true));
+            // The keys are at the bottom, whichever were there before.
+            let enter = s.ctx.read_response(keypad::key_id("=")).unwrap().rect;
+            assert!((700.0..720.0).contains(&enter.bottom()), "{mode:?}: {enter:?}");
+            assert!(s.ctx.read_response(keypad::key_id("AC")).unwrap().rect.top() > 200.0);
+        }
+    }
+
     #[test]
     fn a_preview_changes_nothing() {
         let mut s = Screen::new(&["x = 2"]);
@@ -962,7 +1123,7 @@ mod tests {
         let mut text = "√∛πφτ·×÷−≈…⁰¹²³⁴⁵⁶⁷⁸⁹⁻".to_string();
         UNITS.iter().for_each(|u| text += u.symbol);
         engine::units::PREFIXES.iter().for_each(|p| text += p.symbol);
-        KEYS.iter().flatten().for_each(|k| text += k.0);
+        keypad::faces(Mode::Advanced).iter().for_each(|k| text += k.0);
         for font in [FontId::monospace(14.0), FontId::proportional(14.0)] {
             let missing: String = text.chars().filter(|c| !s.ctx.fonts_mut(|f| f.has_glyph(&font, *c))).collect();
             assert_eq!(missing, "", "{font:?}");

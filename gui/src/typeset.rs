@@ -2,7 +2,7 @@
 
 use eframe::egui::epaint::QuadraticBezierShape;
 use eframe::egui::{
-    Color32, FontFamily, FontId, Galley, Pos2, Response, Role, Sense, Stroke, TextStyle, Ui, Vec2, WidgetInfo,
+    Color32, FontFamily, FontId, Galley, Pos2, Rect, Response, Role, Sense, Stroke, TextStyle, Ui, Vec2, WidgetInfo,
     pos2, vec2,
 };
 use engine::Math;
@@ -248,6 +248,17 @@ pub fn show(ui: &mut Ui, math: &Math, plain: &str, style: Style) -> Response {
     response
 }
 
+/// Draws in the middle of `rect`, smaller if it has to be.
+pub fn centred(ui: &Ui, math: &Math, size: f32, rect: Rect, color: Color32) {
+    let mut x = piece(ui, math, size);
+    let fit = (rect.width() / x.width).min(rect.height() / x.height());
+    if fit < 1.0 {
+        x = piece(ui, math, size * fit);
+    }
+    let corner = rect.center() - vec2(x.width, x.height()) / 2.0;
+    draw(ui, &x, corner + vec2(0.0, x.above), color);
+}
+
 fn draw(ui: &Ui, piece: &Piece, origin: Pos2, color: Color32) {
     let move_by: Vec2 = origin.to_vec2();
     for shape in &piece.shapes {
@@ -272,7 +283,7 @@ fn draw(ui: &Ui, piece: &Piece, origin: Pos2, color: Color32) {
 
 /// The room a layout takes on one line.
 #[cfg(test)]
-pub fn size(ui: &Ui, math: &Math, size: f32) -> eframe::egui::Rect {
+pub fn size(ui: &Ui, math: &Math, size: f32) -> Rect {
     let piece = piece(ui, math, size);
-    eframe::egui::Rect::from_min_max(pos2(0.0, -piece.above), pos2(piece.width, piece.below))
+    Rect::from_min_max(pos2(0.0, -piece.above), pos2(piece.width, piece.below))
 }
