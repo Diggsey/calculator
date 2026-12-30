@@ -1,6 +1,7 @@
 //! Uses the app without a window, by its keys and by typing.
 
 use super::*;
+use crate::typeset;
 use eframe::egui::Id;
 use eframe::egui::text_edit::TextEditState;
 use eframe::egui::{self, PointerButton, Rect, pos2};
@@ -885,6 +886,43 @@ fn a_whole_number_is_its_own_decimal() {
     let mut s = Screen::new(&["12"]);
     click(&mut s, "decimal");
     assert_eq!(s.last(), "12");
+}
+
+#[test]
+fn nothing_is_said_twice() {
+    let same = |typed: &str, result: &str| history::is_same(typed, result, Some(&engine::Layout::read(result)));
+    for (typed, result) in [("5", "5"), (" 60mph", "60 mph"), ("sqrt(2)", "√2"), ("1/3", "1/3"), ("pi", "π")] {
+        assert!(same(typed, result), "{typed}");
+    }
+    for (typed, result) in [("2 + 3", "5"), ("sqrt(8)", "2√2"), ("0.50", "0.5")] {
+        assert!(!same(typed, result), "{typed}");
+    }
+}
+
+#[test]
+fn the_history_does_not_move_while_typing() {
+    let mut s = Screen::new(&["1/3"]);
+    let mut tops = vec![];
+    for text in ["2", " + 3", "/7", " * 9"] {
+        s.write(text);
+        wait_for_preview(&mut s);
+        s.settle();
+        tops.push(s.app.heights.y);
+    }
+    assert!(tops.iter().all(|h| *h == tops[0]), "{tops:?}");
+    // Something too long to go beside what it comes to makes room for it, and keeps that.
+    s.write(" + 123456789 * 987654321 + 12345");
+    wait_for_preview(&mut s);
+    s.settle();
+    let more = s.app.heights.y;
+    assert!(more > tops[0] && more < tops[0] + 40.0, "{more} {tops:?}");
+    s.write(" + ");
+    wait_for_preview(&mut s);
+    s.settle();
+    assert_eq!(s.app.heights.y, more);
+    s.press(Modifiers::NONE, Key::Enter);
+    s.press(Modifiers::NONE, Key::Escape);
+    assert_eq!(s.app.heights.y, tops[0]);
 }
 
 #[test]

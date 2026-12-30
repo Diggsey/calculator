@@ -11,13 +11,12 @@ mod tests;
 use crate::items::{BLANK, Insert};
 use crate::keypad::{self, Mode, Press};
 use crate::menu::{self, Choice, Menu, Offer, Outcome};
-use crate::typeset::{self, Style};
 use crate::worker::{Answer, Preview, Reply, Request, State, Worker};
 use crate::{platform, theme};
 use editor::{Editor, input_id};
 use eframe::egui::{
-    Align, Button, CentralPanel, ComboBox, Context, Event, FontDefinitions, FontFamily, FontId, Frame, Key, Label, Layout,
-    Modifiers, Panel, Popup, RawInput, RichText, ScrollArea, Stroke, TextStyle, ThemePreference, Ui, Vec2,
+    Align, CentralPanel, Context, Event, FontDefinitions, FontFamily, FontId, Frame, Key, Label, Layout, Modifiers, Panel, Popup,
+    RawInput, RichText, Stroke, TextStyle, ThemePreference, Ui, Vec2,
 };
 use engine::ANSWER;
 use history::{Action, Entry};
@@ -30,11 +29,6 @@ use std::time::Duration;
 #[cfg(any(not(target_arch = "wasm32"), test))]
 pub const WINDOW: [f32; 2] = [480.0, 920.0];
 pub const MIN_WIDTH: f32 = 360.0;
-/// What the display needs besides the forms of the answer, with some of the history showing.
-const DISPLAY_HEIGHT: f32 = 300.0;
-const PREVIEW_HEIGHT: f32 = 34.0;
-/// For the names of the forms.
-const LABEL_WIDTH: f32 = 105.0;
 /// How long to say that something was copied, in seconds.
 const COPIED_FOR: f64 = 2.0;
 /// What everything is saved under.
@@ -237,6 +231,7 @@ impl App {
             }
             Action::Insert(text) => self.editor.insert_value(ctx, &text),
             Action::Edit(text) => self.editor.replace(ctx, text),
+            Action::Change(request) => self.send(request),
         }
     }
 
@@ -450,7 +445,7 @@ impl App {
             glass.show(ui, |ui| {
                 *ui.visuals_mut() = visuals;
                 let entry = Panel::bottom("entry").frame(Frame::NONE).show_separator_line(false);
-                heights.y = entry.show(ui, |ui| self.entry(ui, heights.x)).response.rect.height();
+                heights.y = entry.show(ui, |ui| self.entry(ui)).response.rect.height();
                 CentralPanel::default().frame(Frame::NONE).show(ui, |ui| self.history(ui));
             });
         });
@@ -519,90 +514,22 @@ impl App {
             return;
         }
         let largest = if self.mode == Mode::Simple { 32.0 } else { 23.0 };
-        if let Some(action) = history::show(ui, &self.entries, largest) {
+        let state = (self.mode == Mode::Advanced).then_some(&self.state);
+        if let Some(action) = history::show(ui, &self.entries, largest, state) {
             self.act(&ui.ctx().clone(), action);
         }
     }
 
-    /// Ways to change how the answer is shown.
-    fn choices(&mut self, ui: &mut Ui, height: f32) {
-        let (mut request, mut action) = (None, None);
-        ui.horizontal(|ui| {
-            let units = &self.state.units;
-            if units.len() > 1 {
-                let name = |unit: &str| if unit.is_empty() { "no unit".to_string() } else { unit.to_string() };
-                let combo = ComboBox::from_id_salt("unit").selected_text(name(&units[self.state.unit]));
-                combo.show_ui(ui, |ui| {
-                    for (i, unit) in units.iter().enumerate() {
-                        if ui.selectable_label(i == self.state.unit, name(unit)).clicked() {
-                            request = Some(Request::Unit(i));
-                        }
-                    }
-                });
-            }
-            if ui.button("More digits").on_hover_text("Alt+M").clicked() {
-                request = Some(Request::MoreDigits);
-            }
-        });
-        ScrollArea::vertical().id_salt("forms").max_height(height).auto_shrink([false, true]).show(ui, |ui| {
-            for (i, view) in self.state.views.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    let left = Layout::left_to_right(Align::Center);
-                    ui.allocate_ui_with_layout(Vec2::new(LABEL_WIDTH, 18.0), left, |ui| {
-                        ui.set_min_width(LABEL_WIDTH);
-                        ui.label(RichText::new(&view.label).small().weak());
-                    });
-                    let hint = match view.exact {
-                        true => "Copy, to paste into a calculation",
-                        false => "Copy the digits shown, to paste into a calculation",
-                    };
-                    let copy = ui.add_enabled(!view.input.is_empty(), Button::new(RichText::new("Copy").small()));
-                    if copy.on_hover_text(hint).clicked() {
-                        action = Some(Action::Copy(view.input.clone()));
-                    }
-                    let color = ui.visuals().text_color();
-                    let style = Style { size: 14.0, color, selected: i == self.state.form, one_line: true };
-                    if typeset::show(ui, &view.layout, &view.text, style).clicked() {
-                        request = Some(Request::Form(i));
-                    }
-                });
-            }
-        });
-        if let Some(request) = request {
-            self.send(request);
-        }
-        if let Some(action) = action {
-            self.act(&ui.ctx().clone(), action);
-        }
-    }
-
-    /// `keys` is how much of the window the keys take.
-    fn entry(&mut self, ui: &mut Ui, keys: f32) {
+    fn entry(&mut self, ui: &mut Ui) {
+        ui.add_space(6.0);
         if let Some(problem) = &self.problem {
             ui.add(Label::new(RichText::new(problem).color(ui.visuals().error_fg_color)).wrap());
         }
-        // Some of the history has to fit as well. In a small window there are still the keys.
-        let room = ui.ctx().content_rect().height() - keys - DISPLAY_HEIGHT;
-        if self.mode == Mode::Advanced && !self.state.views.is_empty() && room > 40.0 {
-            ui.separator();
-            self.choices(ui, room.min(190.0));
-            ui.separator();
-        }
-        // Always as tall as a fraction, so that the input doesn't move while typing.
-        ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), PREVIEW_HEIGHT), Layout::left_to_right(Align::Center), |ui| {
-            ui.set_min_height(PREVIEW_HEIGHT);
-            if let Some(result) = self.preview().and_then(|p| p.result.as_ref()) {
-                let layout = engine::Layout::Row(vec![engine::Layout::Text("= ".into()), result.layout.clone()]);
-                let color = ui.visuals().weak_text_color();
-                typeset::show(
-                    ui,
-                    &layout,
-                    &format!("= {}", result.text),
-                    Style { size: 14.0, color, selected: false, one_line: true },
-                );
-            }
-        });
-        self.editor.show(ui, if self.mode == Mode::Simple { 24.0 } else { 18.0 });
+        let text = self.input();
+        let typed = text.split_once('=').map_or(text, |(_, value)| value);
+        let result = self.preview().and_then(|p| p.result.as_ref());
+        let result = result.filter(|r| !history::is_same(typed, &r.text, Some(&r.layout))).cloned();
+        self.editor.show(ui, if self.mode == Mode::Simple { 24.0 } else { 18.0 }, result.as_ref());
     }
 
     fn keys(&mut self, ui: &mut Ui) {

@@ -1,9 +1,17 @@
 //! Where calculations are typed. Keys change it an item at a time, as `items` has it.
 
 use crate::items::{self, BLANK, Insert};
+use crate::typeset::{self, Style};
+use crate::worker::View;
 use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::text_edit::TextEditState;
-use eframe::egui::{Context, EventFilter, FontId, Id, TextEdit, Ui, Vec2};
+use eframe::egui::{Align, Align2, Context, EventFilter, FontId, Frame, Id, Rect, Role, Sense, TextEdit, Ui, Vec2, WidgetInfo};
+use engine::Layout;
+
+/// The size of what the input comes to, and the least room between them.
+const PREVIEW: f32 = 14.0;
+const APART: f32 = 20.0;
+const MARGIN: f32 = 8.0;
 
 pub fn input_id() -> Id {
     Id::unique("input")
@@ -16,6 +24,8 @@ pub struct Editor {
     implied: Option<String>,
     /// Both ends of the selection, as of the last frame.
     cursor: Option<(usize, usize)>,
+    /// The room above the input for what it comes to, if that didn't fit beside it.
+    above: f32,
 }
 
 impl Editor {
@@ -192,20 +202,60 @@ impl Editor {
         self.put_cursor(ctx, state, at, false);
     }
 
-    pub fn show(&mut self, ui: &mut Ui, size: f32) {
+    /// Shows what it comes to in the same box, on the right.
+    pub fn show(&mut self, ui: &mut Ui, size: f32, preview: Option<&View>) {
+        let font = FontId::monospace(size);
+        let typed = ui.painter().layout_no_wrap(self.text.clone(), font.clone(), ui.visuals().text_color()).size();
+        let preview = preview.map(|p| (Layout::Row(vec![Layout::Text("= ".into()), p.layout.clone()]), format!("= {}", p.text)));
+        let needs = preview.as_ref().map(|(layout, _)| typeset::size(ui, layout, PREVIEW).size());
+        let room = ui.available_width() - MARGIN * 2.0 - typed.x - APART;
+        // A tall one can be shrunk a little.
+        let beside = needs.is_some_and(|n| n.x <= room && n.y <= (typed.y + MARGIN) * 1.3);
+        if beside || self.text.is_empty() {
+            self.above = 0.0;
+        }
+        let color = ui.visuals().weak_text_color();
+        Frame::NONE.fill(ui.visuals().extreme_bg_color).corner_radius(4.0).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let over = preview.as_ref().filter(|_| !beside);
+            if over.is_some() || self.above > 0.0 {
+                // It keeps its room between previews, so that nothing moves with every key.
+                let across = eframe::egui::Layout::right_to_left(Align::Center);
+                let shown = ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), self.above), across, |ui| {
+                    ui.set_min_height(self.above);
+                    if let Some((layout, text)) = over {
+                        typeset::show(ui, layout, text, Style { size: PREVIEW, color, selected: false, one_line: true });
+                    }
+                });
+                self.above = shown.response.rect.height();
+            }
+            let input = self.input(ui, font);
+            if let (true, Some((layout, text)), Some(needs)) = (beside, &preview, needs) {
+                let within = input.shrink2(Vec2::new(MARGIN, 3.0));
+                let rect = Align2::RIGHT_CENTER.align_size_within_rect(Vec2::new(needs.x, within.height()), within);
+                typeset::centred(ui, layout, PREVIEW, rect, color);
+                let response = ui.interact(rect, Id::unique("preview"), Sense::hover());
+                response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
+            }
+        });
+    }
+
+    fn input(&mut self, ui: &mut Ui, font: FontId) -> Rect {
         let edit = TextEdit::singleline(&mut self.text)
             .id(input_id())
-            .font(FontId::monospace(size))
+            .font(font)
+            .frame(Frame::NONE.inner_margin(MARGIN))
             .hint_text("Type a calculation")
-            .margin(Vec2::new(8.0, 8.0))
             .desired_width(f32::INFINITY)
             // Tab and Escape have other uses here than leaving the input.
             .event_filter(EventFilter { tab: true, escape: true, horizontal_arrows: true, vertical_arrows: true });
-        let changed = ui.add(edit).changed();
+        let response = ui.add(edit);
+        let changed = response.changed();
         // A click on a key takes the focus away while the input is being drawn.
         if !changed && !ui.memory(|m| m.has_focus(input_id())) {
             self.keep_selection(ui.ctx());
         }
         self.snap_cursor(&ui.ctx().clone(), changed);
+        response.rect
     }
 }

@@ -276,7 +276,6 @@ fn draw(ui: &Ui, piece: &Piece, origin: Pos2, color: Color32) {
 }
 
 /// The room a layout takes on one line.
-#[cfg(test)]
 pub fn size(ui: &Ui, layout: &Layout, size: f32) -> Rect {
     let piece = piece(ui, layout, size);
     Rect::from_min_max(pos2(0.0, -piece.above), pos2(piece.width, piece.below))
