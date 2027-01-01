@@ -31,6 +31,11 @@ const PATIENCE: usize = 8;
 /// a little more but takes a lot longer.
 const SLACK: u64 = 6;
 const VARIANTS: usize = 40;
+/// How many steps build on everything, whatever it costs.
+const FREE_STEPS: usize = 2;
+/// How many to take that suit each way of choosing. More than one, as `cost` can tell apart
+/// some that cost the same here.
+const CHOICES: usize = 5;
 
 /// What it costs to leave a power of e in a logarithm, as in ln(2√e) for 1/2 + ln(2).
 const LOG_OF_E: u64 = 5;
@@ -141,6 +146,9 @@ struct Cheapest<'a> {
     not_nested: HashSet<Value>,
     /// What can only be written as a product with a power of e in it, or a power of one.
     times_e: HashSet<Value>,
+    /// What can be written as 1 over something.
+    reciprocals: HashSet<Value>,
+    roots: HashSet<Value>,
     costs: HashMap<Value, u64>,
     nodes: HashMap<Value, &'a Node>,
 }
@@ -156,8 +164,18 @@ impl<'a> Cheapest<'a> {
             .collect();
         let rootless = writable(nodes, |node| !matches!(node, Node::PowQ(_, q) if !q.is_integer()));
         let not_nested = writable(nodes, |node| !matches!(node, Node::PowQ(a, q) if !q.is_integer() && numbers.contains_key(a)));
-        let mut found =
-            Cheapest { numbers, rootless, not_nested, times_e: times_e(nodes), costs: HashMap::new(), nodes: HashMap::new() };
+        let classes =
+            |matches: fn(&Node) -> bool| nodes.iter().filter(|(_, node)| matches(node)).map(|(class, _)| *class).collect();
+        let mut found = Cheapest {
+            numbers,
+            rootless,
+            not_nested,
+            times_e: times_e(nodes),
+            reciprocals: classes(|node| matches!(node, Node::PowQ(_, q) if q.is_negative())),
+            roots: classes(|node| matches!(node, Node::PowQ(_, q) if !q.is_integer())),
+            costs: HashMap::new(),
+            nodes: HashMap::new(),
+        };
         // A class can get cheaper after something that uses it was priced, so this goes
         // round until nothing changes.
         let mut changed = true;
@@ -197,13 +215,16 @@ impl<'a> Cheapest<'a> {
                 let awkward = match self.numbers.get(a) {
                     Some(base) if !q.is_integer() && !is_reduced(&Expr::Num((*base).clone()), q) => 5,
                     None if !q.is_integer() && !self.not_nested.contains(a) => 25,
+                    None if !q.is_integer() && self.reciprocals.contains(a) => 5,
                     None if q.is_integer() && q.is_negative() && !self.rootless.contains(a) => 5,
+                    None if q.is_integer() && self.roots.contains(a) => 1,
                     _ => 0,
                 };
                 exponent_cost(q) + awkward
             }
             Node::Pow(..) => 2,
             Node::Call(Func::Ln, a) if self.times_e.contains(a) => 3 + LOG_OF_E,
+            Node::Call(Func::Ln, a) if self.numbers.get(a).is_some_and(|q| **q < Q::one()) => 3 + 1,
             Node::Call(..) => 3,
             Node::Pi | Node::E => 1,
             Node::Long(x) => cost(&x.to_expr()),
@@ -238,6 +259,92 @@ impl<'a> Cheapest<'a> {
             Node::Long(x) => x.to_expr(),
         }
     }
+}
+
+/// The cheapest way to write each class without a sum, other than one inside a function or a
+/// power. Classes that can't be written like that are left out.
+struct Flat<'a> {
+    cheapest: &'a Cheapest<'a>,
+    costs: HashMap<Value, u64>,
+    nodes: HashMap<Value, &'a Node>,
+}
+
+impl<'a> Flat<'a> {
+    fn new(nodes: &'a [Member], cheapest: &'a Cheapest<'a>) -> Self {
+        let mut found = Flat { cheapest, costs: HashMap::new(), nodes: HashMap::new() };
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for (class, node) in nodes {
+                let Some(cost) = found.cost(node) else { continue };
+                if found.costs.get(class).is_none_or(|least| cost < *least) {
+                    found.costs.insert(*class, cost);
+                    found.nodes.insert(*class, node);
+                    changed = true;
+                }
+            }
+        }
+        found
+    }
+
+    fn cost(&self, node: &Node) -> Option<u64> {
+        match node {
+            Node::Add(..) | Node::Long(_) => None,
+            Node::Mul(_, xs) => self.cost_of_all(node, xs),
+            // (1 + π)^2 can be multiplied out.
+            Node::PowQ(x, q) if q.is_integer() && q.is_positive() => self.cost_of_all(node, &[*x]),
+            _ => self.cheapest.cost(node),
+        }
+    }
+
+    fn cost_of_all(&self, node: &Node, parts: &[Value]) -> Option<u64> {
+        parts.iter().try_fold(self.cheapest.own_cost(node), |sum, x| Some(sum.saturating_add(*self.costs.get(x)?)))
+    }
+
+    fn write(&self, node: &Node) -> Expr {
+        let all = |xs: &[Value]| xs.iter().map(|x| self.write(self.nodes[x])).collect();
+        match node {
+            Node::Add(_, xs) => Expr::Add(all(xs)),
+            Node::Mul(_, xs) => Expr::Mul(all(xs)),
+            Node::PowQ(x, q) if q.is_integer() && q.is_positive() => self.write(self.nodes[x]).powq(q.clone()),
+            _ => self.cheapest.write(node),
+        }
+    }
+}
+
+/// The ways of writing a class that are worth a look: the cheapest of all, and the cheapest
+/// that are multiplied out, a product of sums, a product without any, or one fraction. What
+/// the rules have been stopped from building on can still be chosen.
+fn choose(root: Value, nodes: &[Member]) -> Vec<Expr> {
+    let cheapest = Cheapest::new(nodes);
+    let flat = Flat::new(nodes, &cheapest);
+    let ways: Vec<&Node> = nodes.iter().filter(|(class, _)| *class == root).map(|(_, node)| node).collect();
+    let pick = |count: usize, cost: &dyn Fn(&Node) -> Option<u64>, write: &dyn Fn(&Node) -> Expr| -> Vec<Expr> {
+        let mut suitable: Vec<(u64, &Node)> = ways.iter().filter_map(|node| Some((cost(node)?, *node))).collect();
+        suitable.sort_by_key(|(cost, _)| *cost);
+        suitable.into_iter().take(count).map(|(_, node)| write(node)).collect()
+    };
+    let is_sum = |x: &Value| matches!(cheapest.nodes.get(x), Some(Node::Add(..)));
+    let divides = |x: &Value| cheapest.numbers.get(x).is_some_and(|q| !q.is_integer());
+    let is_plain = |node: &Node| !matches!(node, Node::Add(..) | Node::Mul(..));
+    let product_with = |node: &Node, part: &dyn Fn(&Value) -> bool, fraction: bool| match node {
+        Node::Mul(_, xs) if xs.iter().any(part) && xs.iter().any(divides) == fraction => cheapest.cost(node),
+        _ => None,
+    };
+    let as_usual = |node: &Node| cheapest.write(node);
+    let mut out = pick(VARIANTS, &|node| cheapest.cost(node), &as_usual);
+    out.extend(pick(CHOICES, &|node| cheapest.cost(node).filter(|_| is_plain(node)), &as_usual));
+    out.extend(pick(CHOICES, &|node| product_with(node, &is_sum, false), &as_usual));
+    out.extend(pick(CHOICES, &|node| product_with(node, &|_| true, true), &as_usual));
+    let without_sums = |node: &Node| match node {
+        Node::Add(_, xs) | Node::Mul(_, xs) => flat.cost_of_all(node, xs),
+        _ => None,
+    };
+    for sums in [true, false] {
+        let cost = |node: &Node| without_sums(node).filter(|_| matches!(node, Node::Add(..)) == sums);
+        out.extend(pick(CHOICES, &cost, &|node| flat.write(node)));
+    }
+    out
 }
 
 /// Adds `x` to the graph, or finds it there, and returns the class it is in.
@@ -294,16 +401,6 @@ fn insert_parts<'a, 'db: 'a>(
 ) -> Result<Value, egglog::Error> {
     let xs = graph.container_to_value(MultiSetContainer { do_rebuild: true, data: xs.into_iter().collect() });
     graph.add(head, (xs,))
-}
-
-/// Adds expressions that are all equal, in one class.
-fn insert_equal(graph: &mut FullState, equal: &[Expr]) -> Result<(), egglog::Error> {
-    let first = insert(graph, &equal[0])?;
-    for other in &equal[1..] {
-        let other = insert(graph, other)?;
-        graph.union(first, other)?;
-    }
-    Ok(())
 }
 
 fn has_root(x: &Expr) -> bool {
@@ -387,7 +484,18 @@ pub(crate) fn cost(x: &Expr) -> u64 {
                     _ if has_sum(b) => 2,
                     _ => 0,
                 };
-                cost(b) + exponent_cost(q) + if below_the_line || reducible { 5 } else { 0 } + nested
+                // 1/√π rather than √(1/π), as the root is below the line either way.
+                let of_reciprocal =
+                    !q.is_integer() && matches!(&**b, Expr::Pow(_, e) if matches!(&**e, Expr::Num(q) if q.is_negative()));
+                // 2√2 rather than (√2)^3
+                let of_root =
+                    q.is_integer() && matches!(&**b, Expr::Pow(_, e) if matches!(&**e, Expr::Num(q) if !q.is_integer()));
+                let awkward = match () {
+                    _ if below_the_line || reducible || of_reciprocal => 5,
+                    _ if of_root => 1,
+                    _ => 0,
+                };
+                cost(b) + exponent_cost(q) + awkward + nested
             }
             _ => cost(b) + cost(e) + 2,
         },
@@ -403,22 +511,11 @@ pub(crate) fn cost(x: &Expr) -> u64 {
             3 + cost(a)
                 + if undoes(*f, a) { 20 } else { 0 }
                 + if *f == Func::Ln && is_times_e(a) { LOG_OF_E } else { 0 }
+                // −ln(2) rather than ln(1/2)
+                + if *f == Func::Ln && matches!(&**a, Expr::Num(q) if *q < Q::one()) { 1 } else { 0 }
                 + if negative { 3 } else { 0 }
         }
     }
-}
-
-/// Returns forms equal to `seeds`, cheapest first. The seeds must all be equal.
-pub(crate) fn equal_forms(search: &mut Search, seeds: &[Expr]) -> Vec<Expr> {
-    let mut found = search.forms(seeds);
-    for x in &found {
-        debug_assert!(numeric::agree(x, &seeds[0]) != Some(false), "{x} isn't {}", seeds[0]);
-    }
-    found.extend(seeds.iter().cloned());
-    let mut found: Vec<Expr> = found.iter().map(Expr::tidy).collect();
-    found.sort_by_cached_key(|x| (cost(x), x.to_string()));
-    found.dedup();
-    found
 }
 
 /// A standard form, as something that egglog can hold and give to rules.
@@ -626,8 +723,8 @@ struct Progress {
     values: HashMap<Expr, Option<Canon>>,
     /// Classes that are known to be negative.
     negative: HashSet<Value>,
-    /// Goals that have had every way of writing them tried.
-    started: HashSet<Value>,
+    /// How many steps have had no limit on what is built on, for each thing being worked on.
+    started: HashMap<Value, usize>,
     /// Pairs of classes that are being compared.
     compared: HashSet<(Value, Value)>,
 }
@@ -705,30 +802,22 @@ impl Search {
         self.check(zero).unwrap_or_else(|| vec![false; count])
     }
 
-    /// Every way found to write the whole, which is the same as each of `seeds`. Nothing in
-    /// it can be left that might be undefined.
-    pub(crate) fn forms(&mut self, seeds: &[Expr]) -> Vec<Expr> {
-        self.whole = seeds[0].clone();
-        let found = if self.failed { Ok(vec![]) } else { self.find_forms(seeds) };
-        // The seeds alone are still a correct answer, just a less tidy one.
+    /// The ways found to write the whole that are worth a look. Nothing in it can be left
+    /// that might be undefined.
+    pub(crate) fn forms(&mut self) -> Vec<Expr> {
+        let found = if self.failed { Ok(vec![]) } else { self.find_forms() };
         self.check(found).unwrap_or_default()
     }
 
-    fn find_forms(&mut self, seeds: &[Expr]) -> Result<Vec<Expr>, egglog::Error> {
-        self.graph.update(|mut graph| insert_equal(&mut graph, seeds))?;
-        // There is something new to build on.
+    fn find_forms(&mut self) -> Result<Vec<Expr>, egglog::Error> {
+        // More can be built on now that everything has been settled.
         self.done.started.clear();
         self.run()?;
-        let (root, nodes) = self.graph.update(|mut graph| {
+        self.graph.update(|mut graph| {
             // Looked up again because joining classes can change which value stands for them.
             let root = insert(&mut graph, &self.whole)?;
-            Ok((root, read_nodes(&graph)?))
-        })?;
-        let cheapest = Cheapest::new(&nodes);
-        let mut variants: Vec<&Node> = nodes.iter().filter(|(class, _)| *class == root).map(|(_, node)| node).collect();
-        variants.sort_by_key(|node| cheapest.cost(node));
-        variants.truncate(VARIANTS);
-        Ok(variants.into_iter().map(|node| cheapest.write(node)).collect())
+            Ok(choose(root, &read_nodes(&graph)?))
+        })
     }
 
     /// Applies the rules until the goals are settled, or if there aren't any until nothing
@@ -744,14 +833,18 @@ impl Search {
         })?;
         let asking = !goals.is_empty();
         let (mut best, mut since_best) = (u64::MAX, 0);
-        for _ in 0..MAX_STEPS {
+        for step in 0..MAX_STEPS {
+            let rules = if step == 0 && !asking { "first" } else { "forms" };
             let status = self.graph.update(|mut graph| prepare(&mut graph, &self.whole, &mut goals, &mut self.done))?;
             if asking && goals.is_empty() {
                 break;
             }
             since_best = if status.least < best { 0 } else { since_best + 1 };
             best = best.min(status.least);
-            if status.size > MAX_NODES || since_best >= PATIENCE || !self.graph.step_rules("forms")?.updated {
+            if status.size > MAX_NODES || since_best >= PATIENCE {
+                break;
+            }
+            if !self.graph.step_rules(rules)?.updated && rules == "forms" {
                 break;
             }
         }
@@ -805,6 +898,7 @@ fn prepare(graph: &mut FullState, whole: &Expr, goals: &mut Vec<Expr>, done: &mu
             i += 1;
         }
     }
+    let asking = !open.is_empty();
     for x in &open {
         graph.add("Goal", (*x,))?;
     }
@@ -814,8 +908,10 @@ fn prepare(graph: &mut FullState, whole: &Expr, goals: &mut Vec<Expr>, done: &mu
     let (mut keep, mut least, mut first) = (HashSet::new(), 0, false);
     for root in roots {
         least += cheapest.costs[&root];
-        // Everything that was there to begin with gets one try.
-        let new = done.started.insert(root);
+        // What was there to begin with gets a try, and then its standard form does.
+        let steps = done.started.entry(root).or_insert(0);
+        *steps += 1;
+        let new = *steps <= if asking { 1 } else { FREE_STEPS };
         first |= new;
         let limit = if new { u64::MAX } else { cheapest.costs[&root] + SLACK };
         keep.extend(worth_keeping(root, &nodes, &cheapest, limit));
@@ -926,7 +1022,7 @@ mod tests {
         let calls = Func::ALL.map(|f| Expr::call(f, Expr::Pi));
         let others = [half.clone(), Expr::E, Expr::Pi.powq(ratio(1, 3)), Expr::E.pow(Expr::Pi), Expr::Add(vec![Expr::Pi, half])];
         for x in calls.into_iter().chain(others) {
-            let found = Search::new(&x).forms(std::slice::from_ref(&x));
+            let found = Search::new(&x).forms();
             assert!(found.iter().any(|y| y.tidy() == x.tidy()), "{x}: {found:?}");
         }
     }

@@ -61,6 +61,8 @@ The engine, in `engine/src`, in the order that a calculation goes through it:
   divisor, and nothing cancels until it is known not to be zero.
   "Simplest" is the cost function in `egraph.rs`: few symbols, short integers, no roots in
   denominators.
+  The other forms are picked from the same graph, each as the cheapest of its kind, such as
+  the cheapest with everything multiplied out.
 - `numeric/` computes decimals with a proven error bound, and double-checks every form before
   it is shown.
 - `display/` is how an answer is shown. `forms.rs` chooses which ways of writing it are worth

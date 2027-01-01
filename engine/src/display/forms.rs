@@ -18,7 +18,11 @@ pub(crate) enum Found {
 fn shape(x: &Expr) -> Option<Form> {
     Some(match x {
         Expr::Add(xs) => {
-            let bracketed = |x: &Expr| matches!(x, Expr::Mul(ys) if ys.iter().any(|y| matches!(y, Expr::Add(_))));
+            let sum = |x: &Expr| match x {
+                Expr::Pow(b, e) => matches!((&**b, &**e), (Expr::Add(_), Expr::Num(q)) if q.is_integer() && *q > int(0)),
+                x => matches!(x, Expr::Add(_)),
+            };
+            let bracketed = |x: &Expr| matches!(x, Expr::Mul(ys) if ys.iter().any(sum)) || sum(x);
             if xs.iter().any(bracketed) {
                 return None;
             }
@@ -46,18 +50,19 @@ pub(crate) fn exact(original: &Expr, value: &Canon, started: Option<Search>) -> 
         return Ok(Found::Listed(vec![(Form::Simplest, expanded)]));
     }
     let entered = original.tidy();
-    let mut found = search(value, &entered, started);
+    let mut found = search(value, original, started);
     if let Some(q) = number_among(value, &found) {
         return Ok(Found::Number(q));
     }
-    let standard = expanded.tidy();
-    // What was typed is only worth showing if nothing else is as simple.
-    found.retain(|x| *x != entered || *x == standard);
-    // The standard form wins ties, so that asin(1) is π/2.
-    found.sort_by_cached_key(|x| (cost(x), *x != standard, x.to_string()));
-    if found.first().is_none_or(|x| cost(&entered) < cost(x)) {
-        found.insert(0, entered);
+    if !found.contains(&entered) {
+        found.push(entered.clone());
     }
+    // Of those that cost the same, π/2 is better than asin(1), √2·cosh(1/2) than √(1 + cosh(1)),
+    // and 10ln(2) than ln(1024).
+    found.sort_by_cached_key(|x| (cost(x), x.calls(), shape(x).is_none(), x.brackets(), x.longest_number(), x.to_string()));
+    // What was typed is only worth showing if it is the simplest, or is some particular form.
+    let simplest = found[0].clone();
+    found.retain(|x| *x != entered || *x == simplest || shape(x) != Some(Form::Compact));
 
     let mut out: Vec<(Form, Expr)> = vec![];
     let mut shapes = vec![];

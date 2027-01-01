@@ -19,6 +19,7 @@
       ((union e (PowQ (Pow a (Mul r)) (bigrat (bigint -1) (bigint 1))))) :ruleset forms)
 
 ; These work out what to add in Rust, and are listed in search.rs.
+(rule ((Value e x)) ((standard-form e x)) :ruleset first)
 (rule ((Value e x)) ((standard-form e x)) :ruleset forms)
 (rule ((Simplest e x)) ((rewrite-trig e x)) :ruleset forms)
 (rule ((Value e x)) ((rewrite-arctan e x)) :ruleset forms)

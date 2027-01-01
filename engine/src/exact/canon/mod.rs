@@ -16,6 +16,7 @@ use power::num_pow;
 use std::cmp::Ordering;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{Hash, Hasher};
 
 pub(crate) use power::{factor, rational_power};
 pub(crate) use reduce::canon_direct;
@@ -43,8 +44,20 @@ pub(crate) enum Atom {
 pub(crate) type Mono = BTreeMap<Atom, Q>;
 
 /// A sum of coefficient × product. Empty means exactly zero.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub(crate) struct Canon(pub BTreeMap<Mono, Q>);
+
+impl Hash for Canon {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        for (m, q) in &self.0 {
+            m.hash(state);
+            // A fraction's own hash recurses once for each step of dividing one by the other,
+            // which is enough to run out of stack if they are long.
+            q.numer().hash(state);
+            q.denom().hash(state);
+        }
+    }
+}
 
 const MAX_TERMS: usize = 400;
 /// The most terms that a sum is multiplied or divided out to.

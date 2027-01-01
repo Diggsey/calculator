@@ -1,7 +1,7 @@
 //! Searches for every way of writing a value, by applying every rule to every part of it.
 
 use crate::exact::canon::{Canon, canon_direct};
-use crate::exact::egraph::{self, Search};
+use crate::exact::egraph::{Search, cost};
 use crate::exact::expr::{Expr, Q, int};
 use crate::exact::rules::{arctan, denest, hyperbolic, logs, roots, trig, waves};
 use crate::numeric;
@@ -79,17 +79,26 @@ fn rewrite_trig(value: &Canon) -> Vec<Expr> {
     out
 }
 
-/// Every way found of writing `value`, which is the same as `typed`. Goes on with the search
-/// that settled what `value` is, if there was one.
+/// The ways found of writing `typed` that are worth a look, where `value` is what it comes to.
+/// Goes on with the search that settled that, if there was one.
 pub(crate) fn search(value: &Canon, typed: &Expr, started: Option<Search>) -> Vec<Expr> {
-    let mut seeds = standard_form(value);
-    if !is_searchable(&seeds[0]) {
-        return seeds;
+    let standard = value.to_expr();
+    let whole = if is_searchable(typed) { typed } else { &standard };
+    if !is_searchable(whole) {
+        return standard_form(value);
     }
-    seeds.push(typed.clone());
-    seeds.retain(is_searchable);
-    let mut search = started.unwrap_or_else(|| Search::new(&seeds[0]));
-    egraph::equal_forms(&mut search, &seeds)
+    let mut search = started.filter(|_| whole == typed).unwrap_or_else(|| Search::new(whole));
+    let mut found: Vec<Expr> = search.forms().iter().map(Expr::tidy).collect();
+    if found.is_empty() || !is_searchable(&standard) {
+        // It is too long for the graph, or something went wrong there.
+        found.extend(standard_form(value));
+    }
+    found.sort_by_cached_key(|x| (cost(x), x.to_string()));
+    found.dedup();
+    for x in &found {
+        debug_assert!(numeric::agree(x, typed) != Some(false), "{x} isn't {typed}");
+    }
+    found
 }
 
 /// The plain number that one of these forms works out to, such as 0 for ln(1).

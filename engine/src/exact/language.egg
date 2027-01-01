@@ -51,4 +51,6 @@
 ; The first two are equal if the third is zero.
 (relation SameIf (E E E))
 
+; What is used on what was typed before anything else.
+(ruleset first)
 (ruleset forms)

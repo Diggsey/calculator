@@ -105,6 +105,21 @@ impl Expr {
         1 + self.children().iter().map(|c| c.size()).sum::<usize>()
     }
 
+    /// How many functions are in it.
+    pub fn calls(&self) -> usize {
+        matches!(self, Expr::Call(..)) as usize + self.children().iter().map(|c| c.calls()).sum::<usize>()
+    }
+
+    /// How many sums are in a product or a power.
+    pub fn brackets(&self) -> usize {
+        let children = self.children();
+        let own = match self {
+            Expr::Mul(_) | Expr::Pow(..) => children.iter().filter(|c| matches!(c, Expr::Add(_))).count(),
+            _ => 0,
+        };
+        own + children.iter().map(|c| c.brackets()).sum::<usize>()
+    }
+
     /// The bits in the longest number in it.
     pub fn longest_number(&self) -> u64 {
         let own = if let Expr::Num(q) = self { q.numer().bits().max(q.denom().bits()) } else { 0 };
