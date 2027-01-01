@@ -768,8 +768,9 @@ struct Progress {
     values: HashMap<Expr, Option<Canon>>,
     /// Classes that are known to be negative.
     negative: HashSet<Value>,
-    /// How many steps have had no limit on what is built on, for each thing being worked on.
-    started: HashMap<Value, usize>,
+    /// How many steps there have been for each thing being worked on, and what the cheapest
+    /// way to write it cost at the first.
+    started: HashMap<Value, (usize, u64)>,
     /// Pairs of classes that are being compared.
     compared: HashSet<(Value, Value)>,
 }
@@ -954,9 +955,11 @@ fn prepare(graph: &mut FullState, whole: &Expr, goals: &mut Vec<Expr>, done: &mu
     for root in roots {
         least += cheapest.costs[&root];
         // What was there to begin with gets a try, and then its standard form does.
-        let steps = done.started.entry(root).or_insert(0);
+        let cost = cheapest.costs[&root];
+        let (steps, before) = done.started.entry(root).or_insert((0, cost));
         *steps += 1;
-        let new = *steps <= if asking { 1 } else { FREE_STEPS };
+        // If that is far simpler then there is nothing more to get from how it was written.
+        let new = *steps <= if asking || cost * 4 <= *before { 1 } else { FREE_STEPS };
         first |= new;
         let limit = if new { u64::MAX } else { cheapest.costs[&root] + SLACK };
         keep.extend(worth_keeping(root, &nodes, &cheapest, limit));

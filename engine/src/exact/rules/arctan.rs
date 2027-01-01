@@ -321,7 +321,7 @@ fn single_calls(x: &Canon) -> Vec<Expr> {
         let gap = |k: Q, s: i64| angle.add(&Canon::num_pi(-k)).scale(&int(s)).to_expr();
         numeric::sign_within(&gap(low, 1), 256) == Some(1) && numeric::sign_within(&gap(high, -1), 256) == Some(1)
     };
-    let (Ok(sin), Ok(cos)) = (sin(&angle), cos(&angle)) else { return vec![] };
+    let (Some(sin), Some(cos)) = (sine_of(&angle), cosine(&angle)) else { return vec![] };
     let mut calls = vec![];
     if between(ratio(-1, 2), ratio(1, 2)) {
         calls.push(Expr::call(Func::Asin, sin.to_expr()));

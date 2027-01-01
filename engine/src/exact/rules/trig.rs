@@ -322,21 +322,17 @@ pub(crate) fn single_fraction(x: &Canon) -> Option<(Canon, Vec<Canon>)> {
     bottoms.extend(product_to_sum(&bottom).ok().filter(|y| *y != bottom && y.0.len() == 1));
     // Half angles below the line can cancel those of 1 − cos above it.
     bottoms.extend(common_angle(&bottom, true).ok().filter(|y| *y != bottom && y.0.len() == 1));
-    Some((simplify(top), bottoms))
+    Some((simplify(&top).unwrap_or(top), bottoms))
 }
 
-/// Replaces `x` by a simpler equal form if the identities give one.
-pub(crate) fn simplify(x: Canon) -> Canon {
+/// A simpler way to write x, if the identities give one.
+pub(crate) fn simplify(x: &Canon) -> Option<Canon> {
     let worthwhile = x.atoms().any(|(a, e)| is_wave(a) || (matches!(a, Atom::Sum(_)) && e.is_negative()));
-    if !worthwhile || weight(&x) <= (1, Q::one()) {
-        return x;
+    if !worthwhile || weight(x) <= (1, Q::one()) {
+        return None;
     }
-    if let Some(q) = constant(&x) {
-        return Canon::num(q);
+    if let Some(q) = constant(x) {
+        return Some(Canon::num(q));
     }
-    let best = standard_forms(&x).into_iter().min_by_key(weight);
-    match best {
-        Some(y) if weight(&y) < weight(&x) => y,
-        _ => x,
-    }
+    standard_forms(x).into_iter().min_by_key(weight).filter(|y| weight(y) < weight(x))
 }

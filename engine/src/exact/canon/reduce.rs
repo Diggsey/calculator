@@ -5,7 +5,7 @@ use super::{Atom, Canon, Mono, Res};
 use crate::Error;
 use crate::exact::cache::{Cache, cached};
 use crate::exact::expr::{Expr, Func, int, ratio};
-use crate::exact::rules::{algebraic, logs, roots, trig};
+use crate::exact::rules::algebraic;
 use num_integer::Integer;
 
 thread_local! {
@@ -23,15 +23,9 @@ pub(crate) fn canon_direct(x: &Expr) -> Res<Canon> {
     cached(&KNOWN, x.clone(), |x| find(x))
 }
 
-/// The last steps for a value: combines what is equal, and recognises zero.
+/// The last steps for a value: joins powers, and recognises an algebraic number that is zero.
 fn finish(x: Canon) -> Canon {
-    let mut x = trig::simplify(gather_powers(x));
-    if let Some(q) = logs::quotient(&x) {
-        return Canon::num(q);
-    }
-    if let Some(y) = roots::three_cube_roots(&x) {
-        x = y;
-    }
+    let x = gather_powers(x);
     if algebraic::vanishes(&x) { Canon::default() } else { x }
 }
 
