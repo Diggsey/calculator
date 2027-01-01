@@ -30,6 +30,13 @@ pub(crate) const REWRITES: &[(&str, Rewrite)] = &[
     ("rewrite-trig", rewrite_trig),
     ("rewrite-arctan", arctan::rewrites),
     ("rewrite-waves", waves::rewrites),
+    ("total-arctans", |x| standard_forms(arctan::combine(x))),
+    ("find-sine", |x| standard_forms(arctan::sine_of(x))),
+    ("find-cosine", |x| standard_forms(arctan::cosine(x))),
+    ("find-tangent", |x| standard_forms(arctan::tangent_of(x))),
+    ("find-arcsine", |x| standard_forms(arctan::arcsine_of(x))),
+    ("find-arccosine", |x| standard_forms(arctan::arccosine_of(x))),
+    ("find-arctangent", |x| standard_forms(arctan::arctangent_of(x))),
 ];
 pub(crate) const SUMS: &[(&str, Join)] = &[
     ("add-exponentials", |a, b| hyperbolic::add(a, b).into_iter().collect()),
@@ -45,17 +52,29 @@ pub(crate) const PRODUCTS: &[(&str, Join)] = &[
     ("divide-waves", |a, b| waves::divide(a, b).into_iter().collect()),
 ];
 /// The rules that prove things are zero.
-pub(crate) const PROOFS: &[(&str, Proof)] =
-    &[("undo-logs", logs::undo), ("undo-roots", |x| roots::undo(x).into_iter().collect())];
+pub(crate) const PROOFS: &[(&str, Proof)] = &[
+    ("undo-logs", logs::undo),
+    ("undo-roots", |x| roots::undo(x).into_iter().collect()),
+    ("expand-arctans", |x| arctan::expand(x).into_iter().collect()),
+];
 
 fn standard_form(value: &Canon) -> Vec<Expr> {
     let mut out = vec![value.to_expr()];
-    out.extend(value.factored());
+    if !arctan::is_unfinished(value) {
+        out.extend(value.factored());
+    }
     out
+}
+
+fn standard_forms(found: Option<Canon>) -> Vec<Expr> {
+    found.iter().flat_map(standard_form).collect()
 }
 
 fn rewrite_trig(value: &Canon) -> Vec<Expr> {
     let mut out = vec![];
+    if arctan::is_unfinished(value) {
+        return out;
+    }
     for other in trig::alternatives(value) {
         out.push(other.to_expr());
         if trig::is_quick_to_factor(&other) {

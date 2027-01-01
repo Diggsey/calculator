@@ -4,7 +4,7 @@ use super::power::atoms_positive;
 use super::{Atom, Canon, Res, canon_direct, factor, single};
 use crate::Error;
 use crate::exact::expr::{Expr, Q, int, ratio};
-use crate::exact::rules::{arctan, field};
+use crate::exact::rules::field;
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::{One, Signed, ToPrimitive, Zero};
@@ -73,6 +73,15 @@ impl Canon {
         Ok(out)
     }
 
+    /// The arctangent of something negative is written as minus that of the opposite.
+    pub(crate) fn atan(&self) -> Res<Canon> {
+        Ok(match self.sign()? {
+            0 => Canon::default(),
+            -1 => Canon::atom(Atom::Atan(self.neg())).neg(),
+            _ => Canon::atom(Atom::Atan(self.clone())),
+        })
+    }
+
     /// Splits off the rational multiple of π: self = r·π + rest.
     pub(crate) fn split_pi(&self) -> (Q, Canon) {
         let mut rest = self.clone();
@@ -86,9 +95,6 @@ impl Canon {
     }
 
     pub(crate) fn cos(&self) -> Res<Canon> {
-        if let Some(y) = arctan::cosine(self) {
-            return Ok(y);
-        }
         let (r, rest) = self.split_pi();
         let two = int(2);
         let r = &r - (&r / &two).floor() * &two;

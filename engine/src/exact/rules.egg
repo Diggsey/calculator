@@ -3,11 +3,16 @@
 (rule ((Doubtful e x)) ((standard-form e x)) :ruleset forms)
 (rule ((Goal e) (Doubtful e x)) ((undo-logs e x)) :ruleset forms)
 (rule ((Goal e) (Doubtful e x)) ((undo-roots e x)) :ruleset forms)
+(rule ((Goal e) (Doubtful e x)) ((expand-arctans e x)) :ruleset forms)
 (rule ((ZeroIf e f) (= f (Num q)) (= q (bigrat (bigint 0) (bigint 1)))) ((union e f)) :ruleset forms)
 (rule ((SameIf x y f) (= f (Num q)) (= q (bigrat (bigint 0) (bigint 1)))) ((union x y)) :ruleset forms)
 (rule ((= e (Mul m)) (Part m x) (= x (Num q)) (= q (bigrat (bigint 0) (bigint 1)))) ((union e x)) :ruleset forms)
 ; Equal values, however they were written.
 (rule ((Value a x) (Value b x)) ((union a b)) :ruleset forms)
+; A function of its own inverse.
+(rewrite (Sin (Asin x)) x :ruleset forms)
+(rewrite (Cos (Acos x)) x :ruleset forms)
+(rewrite (Tan (Atan x)) x :ruleset forms)
 ; The function of a negative.
 (rule ((= e (Sin x)) (= x (Mul m)) (Part m y) (= y (Num (bigrat (bigint -1) (bigint 1)))) (= r (multiset-remove m y)))
       ((union e (Mul (multiset-of y (Sin (Mul r)))))) :ruleset forms)
@@ -24,6 +29,21 @@
 (rule ((Simplest e x)) ((rewrite-trig e x)) :ruleset forms)
 (rule ((Value e x)) ((rewrite-arctan e x)) :ruleset forms)
 (rule ((Value e x)) ((rewrite-waves e x)) :ruleset forms)
+(rule ((Value e x)) ((total-arctans e x)) :ruleset forms)
+(rule ((Doubtful e x)) ((total-arctans e x)) :ruleset forms)
+; These are given the value of what a function is of.
+(rule ((= e (Sin a)) (Value a x)) ((find-sine e x)) :ruleset forms)
+(rule ((= e (Cos a)) (Value a x)) ((find-cosine e x)) :ruleset forms)
+(rule ((= e (Tan a)) (Value a x)) ((find-tangent e x)) :ruleset forms)
+(rule ((= e (Asin a)) (Value a x)) ((find-arcsine e x)) :ruleset forms)
+(rule ((= e (Acos a)) (Value a x)) ((find-arccosine e x)) :ruleset forms)
+(rule ((= e (Atan a)) (Value a x)) ((find-arctangent e x)) :ruleset forms)
+(rule ((= e (Sin a)) (Value a x)) ((find-sine e x)) :ruleset first)
+(rule ((= e (Cos a)) (Value a x)) ((find-cosine e x)) :ruleset first)
+(rule ((= e (Tan a)) (Value a x)) ((find-tangent e x)) :ruleset first)
+(rule ((= e (Asin a)) (Value a x)) ((find-arcsine e x)) :ruleset first)
+(rule ((= e (Acos a)) (Value a x)) ((find-arccosine e x)) :ruleset first)
+(rule ((= e (Atan a)) (Value a x)) ((find-arctangent e x)) :ruleset first)
 
 ; These add up two parts of a sum, given their values. The rest of the sum is s.
 (rule ((= e (Add m)) (Part m x) (Value x p) (= r (multiset-remove m x)) (Part m y) (Value y q) (= s (multiset-remove r y)))

@@ -5,7 +5,7 @@ use super::{Atom, Canon, Mono, Res};
 use crate::Error;
 use crate::exact::cache::{Cache, cached};
 use crate::exact::expr::{Expr, Func, int, ratio};
-use crate::exact::rules::{algebraic, arctan, logs, roots, trig};
+use crate::exact::rules::{algebraic, logs, roots, trig};
 use num_integer::Integer;
 
 thread_local! {
@@ -31,9 +31,6 @@ fn finish(x: Canon) -> Canon {
     }
     if let Some(y) = roots::three_cube_roots(&x) {
         x = y;
-    }
-    if let Some(y) = arctan::combine(&x) {
-        x = trig::simplify(y);
     }
     if algebraic::vanishes(&x) { Canon::default() } else { x }
 }
@@ -88,13 +85,12 @@ fn reduce(x: &Expr) -> Res<Canon> {
                 let square = finish(algebraic::resolve(square.cancel()?)?);
                 match square.sign()? {
                     0 => Ok(Canon::num_pi(ratio(a.sign()? as i64, 2))),
-                    1 if let Some(r) = arctan::acos_fraction(a) => Ok(Canon::num_pi(ratio(1, 2) - r)),
-                    1 => arctan::atan(&a.mul(&square.pow(&ratio(-1, 2))?)?.cancel()?),
+                    1 => a.mul(&square.pow(&ratio(-1, 2))?)?.cancel()?.atan(),
                     _ => Err(Error::Domain("asin and acos need a number from -1 to 1")),
                 }
             };
             match f {
-                Func::Atan => arctan::atan(&a),
+                Func::Atan => a.atan(),
                 Func::Sinh | Func::Cosh => {
                     let sign = if f == &Func::Cosh { 1 } else { -1 };
                     let sum = a.exp()?.add(&a.neg().exp()?.scale(&int(sign)));

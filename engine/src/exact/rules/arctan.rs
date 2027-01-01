@@ -97,7 +97,7 @@ fn fraction_of_pi(parts: &[Part]) -> Option<Q> {
 
 /// The r for which acos(x) is exactly r·π, if there is one. Going through the tangent
 /// would give the same answer, but needs a larger field.
-pub(crate) fn acos_fraction(x: &Canon) -> Option<Q> {
+fn acos_fraction(x: &Canon) -> Option<Q> {
     find_fraction(Expr::call(Func::Acos, x.to_expr()), [x], |r| {
         let gap = || algebraic::resolve(x.add(&Canon::num_pi(r.clone()).cos()?.neg()));
         gap().is_ok_and(|g| algebraic::vanishes(&g))
@@ -105,7 +105,7 @@ pub(crate) fn acos_fraction(x: &Canon) -> Option<Q> {
 }
 
 /// atan(x) for any real x.
-pub(crate) fn atan(x: &Canon) -> Res<Canon> {
+fn atan(x: &Canon) -> Res<Canon> {
     atan_by(x, &waves::undo_tangent)
 }
 
@@ -225,10 +225,28 @@ fn wave(parts: &[Part], d: i64) -> Res<(Canon, Canon)> {
     Ok((cos.mul(&c)?.sub(&sin.mul(&s)?).cancel()?, sin.mul(&c)?.add(&cos.mul(&s)?).cancel()?))
 }
 
+/// Whether an arctangent in one of these is about to be replaced by the angle that it is, so
+/// that there is no use in working out anything else about it.
+fn can_undo(parts: &[Part]) -> bool {
+    parts.iter().any(|(x, _)| undo_tangent(x).is_some())
+}
+
+/// Whether there is a sine or cosine in x of nothing but arctangents, which is about to be
+/// replaced by what it comes to.
+pub(crate) fn is_unfinished(x: &Canon) -> bool {
+    x.atoms().any(|(atom, _)| match atom {
+        Atom::Cos(u) | Atom::Sin(u) => {
+            let (parts, d, rest) = split(u);
+            !parts.is_empty() && d == 1 && rest.split_pi().1.0.is_empty()
+        }
+        _ => false,
+    })
+}
+
 /// The cosine of an angle that includes arctangents, without them.
 pub(crate) fn cosine(x: &Canon) -> Option<Canon> {
     let (parts, d, rest) = split(x);
-    if parts.is_empty() {
+    if parts.is_empty() || can_undo(&parts) {
         return None;
     }
     let expand = || -> Res<Canon> {
@@ -236,6 +254,16 @@ pub(crate) fn cosine(x: &Canon) -> Option<Canon> {
         rest.cos()?.mul(&cos)?.add(&rest.sin()?.mul(&sin)?.neg()).cancel()
     };
     expand().ok()
+}
+
+/// As `cosine`, for an angle that might not have any.
+pub(crate) fn cos(x: &Canon) -> Res<Canon> {
+    cosine(x).map_or_else(|| x.cos(), Ok)
+}
+
+/// As `cos`.
+pub(crate) fn sin(x: &Canon) -> Res<Canon> {
+    cos(&x.add(&Canon::num_pi(ratio(-1, 2))))
 }
 
 /// Replaces sums of arctangents by the multiples of π that they come to.
@@ -279,7 +307,7 @@ pub(crate) fn combine(x: &Canon) -> Option<Canon> {
 /// Ways to write the arctangents in x, with any multiple of π, as one function.
 fn single_calls(x: &Canon) -> Vec<Expr> {
     let (parts, d, rest) = split(x);
-    if parts.is_empty() {
+    if parts.is_empty() || can_undo(&parts) {
         return vec![];
     }
     let (r, rest) = rest.split_pi();
@@ -293,7 +321,7 @@ fn single_calls(x: &Canon) -> Vec<Expr> {
         let gap = |k: Q, s: i64| angle.add(&Canon::num_pi(-k)).scale(&int(s)).to_expr();
         numeric::sign_within(&gap(low, 1), 256) == Some(1) && numeric::sign_within(&gap(high, -1), 256) == Some(1)
     };
-    let (Ok(sin), Ok(cos)) = (angle.sin(), angle.cos()) else { return vec![] };
+    let (Ok(sin), Ok(cos)) = (sin(&angle), cos(&angle)) else { return vec![] };
     let mut calls = vec![];
     if between(ratio(-1, 2), ratio(1, 2)) {
         calls.push(Expr::call(Func::Asin, sin.to_expr()));
@@ -323,4 +351,84 @@ pub(crate) fn rewrites(x: &Canon) -> Vec<Expr> {
 /// Ways to write the sum of two angles as one function.
 pub(crate) fn add(a: &Canon, b: &Canon) -> Vec<Expr> {
     if is_angle(a) && is_angle(b) { single_calls(&a.add(b)) } else { vec![] }
+}
+
+/// What sin(x) is, if x includes arctangents.
+pub(crate) fn sine_of(x: &Canon) -> Option<Canon> {
+    cosine(&x.add(&Canon::num_pi(ratio(-1, 2))))
+}
+
+/// What tan(x) is, if x includes arctangents.
+pub(crate) fn tangent_of(x: &Canon) -> Option<Canon> {
+    let (parts, d, rest) = split(x);
+    let (top, bottom) = if d == 1 && rest.0.is_empty() && !parts.is_empty() {
+        // Its size makes no difference.
+        let z = product(&parts).ok()?;
+        (z.im, z.re)
+    } else {
+        (sine_of(x)?, cosine(x)?)
+    };
+    top.mul(&bottom.pow(&int(-1)).ok()?).ok()?.cancel().ok()
+}
+
+/// What asin(x) is, if that can be written without it.
+pub(crate) fn arcsine_of(x: &Canon) -> Option<Canon> {
+    Some(Canon::num_pi(ratio(1, 2)).sub(&arccosine_of(x)?))
+}
+
+/// What acos(x) is, if that can be written without it.
+pub(crate) fn arccosine_of(x: &Canon) -> Option<Canon> {
+    undo_cosine(x).or_else(|| Some(Canon::num_pi(acos_fraction(x)?)))
+}
+
+/// If x is ±cos(u) or ±sin(u), gives the angle between 0 and π that has the same cosine.
+fn undo_cosine(x: &Canon) -> Option<Canon> {
+    let (m, q) = x.only_term().filter(|(m, q)| m.len() == 1 && q.abs().is_one())?;
+    let (atom, _) = m.iter().next().filter(|(_, e)| e.is_one())?;
+    let u = match atom {
+        Atom::Cos(u) => u.clone(),
+        Atom::Sin(u) => u.add(&Canon::num_pi(ratio(-1, 2))),
+        _ => return None,
+    };
+    let u = if q.is_negative() { u.add(&Canon::num_pi(int(1))) } else { u };
+    // Whole turns are half turns of half the angle.
+    let u = nearest_turn(u.scale(&ratio(1, 2)))?.scale(&int(2));
+    Some(if u.sign().ok()? < 0 { u.neg() } else { u })
+}
+
+/// What atan(x) is, if that can be written without it.
+pub(crate) fn arctangent_of(x: &Canon) -> Option<Canon> {
+    let angle = atan(x).ok()?;
+    (angle != x.atan().ok()?).then_some(angle)
+}
+
+/// x with every sine and cosine of an angle that includes arctangents worked out, as what
+/// they come to might cancel.
+pub(crate) fn expand(x: &Canon) -> Option<Canon> {
+    let mut changed = false;
+    let expanded = expand_all(x, &mut changed).ok()?;
+    changed.then_some(expanded)
+}
+
+fn expand_all(x: &Canon, changed: &mut bool) -> Res<Canon> {
+    let mut out = Canon::default();
+    for (m, q) in &x.0 {
+        let mut term = Canon::num(q.clone());
+        for (atom, e) in m {
+            let found = match atom {
+                Atom::Cos(u) => cosine(u),
+                Atom::Sin(u) => sine_of(u),
+                Atom::Sum(u) => Some(expand_all(u, changed)?).filter(|y| y != u),
+                _ => None,
+            };
+            *changed |= found.is_some();
+            let power = match found {
+                Some(y) => y.pow(e)?,
+                None => plain(single(atom.clone(), e.clone())),
+            };
+            term = term.mul(&power)?;
+        }
+        out = out.add(&term);
+    }
+    algebraic::resolve(out.cancel()?)
 }

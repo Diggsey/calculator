@@ -39,6 +39,8 @@ const CHOICES: usize = 5;
 
 /// What it costs to leave a power of e in a logarithm, as in ln(2√e) for 1/2 + ln(2).
 const LOG_OF_E: u64 = 5;
+/// What it costs to leave something like sin(atan(2)), which reads better worked out.
+const UNDOES: u64 = 20;
 
 fn digits(q: &Q) -> u64 {
     let len = |n: &num_bigint::BigInt| n.abs().to_string().len() as u64;
@@ -138,8 +140,26 @@ fn times_e(nodes: &[Member]) -> HashSet<Value> {
     &classes(&either) - &classes(&|node| !either(node))
 }
 
+/// The classes that are a whole number of arcsines or the like, and can't be written without
+/// one.
+fn inverses(nodes: &[Member], numbers: &HashMap<Value, &Q>) -> HashSet<Value> {
+    let is_call = |node: &Node| matches!(node, Node::Call(Func::Asin | Func::Acos | Func::Atan, _));
+    let calls: HashSet<Value> = nodes.iter().filter(|(_, node)| is_call(node)).map(|(class, _)| *class).collect();
+    if calls.is_empty() {
+        return calls;
+    }
+    let whole = |x: &Value| numbers.get(x).is_some_and(|q| q.is_integer());
+    let multiple = |node: &Node| match node {
+        Node::Mul(_, xs) => matches!(xs[..], [x, y] if (whole(&x) && calls.contains(&y)) || (whole(&y) && calls.contains(&x))),
+        node => is_call(node),
+    };
+    let found: HashSet<Value> = nodes.iter().filter(|(_, node)| multiple(node)).map(|(class, _)| *class).collect();
+    &found - &writable(nodes, |node| !is_call(node))
+}
+
 /// The cheapest way to write each class.
 struct Cheapest<'a> {
+    inverses: HashSet<Value>,
     numbers: HashMap<Value, &'a Q>,
     /// What can be written without any root, and without the root of a plain number.
     rootless: HashSet<Value>,
@@ -172,6 +192,7 @@ impl<'a> Cheapest<'a> {
         let is_negated = |node: &Node| matches!(node, Node::Mul(_, xs) if xs.iter().any(is_negative));
         let negated = nodes.iter().filter(|(_, node)| is_negated(node)).map(|(class, _)| *class).collect();
         let mut found = Cheapest {
+            inverses: inverses(nodes, &numbers),
             negated,
             numbers,
             rootless,
@@ -237,6 +258,7 @@ impl<'a> Cheapest<'a> {
             Node::Pow(..) => 2,
             Node::Call(Func::Ln, a) if self.times_e.contains(a) => 3 + LOG_OF_E,
             Node::Call(Func::Ln, a) if self.numbers.get(a).is_some_and(|q| **q < Q::one()) => 3 + 1,
+            Node::Call(Func::Sin | Func::Cos | Func::Tan, a) if self.inverses.contains(a) => 3 + UNDOES,
             Node::Call(..) => 3,
             Node::Pi | Node::E => 1,
             Node::Long(x) => cost(&x.to_expr()),
@@ -532,7 +554,7 @@ pub(crate) fn cost(x: &Expr) -> u64 {
                     _ => false,
                 };
             3 + cost(a)
-                + if undoes(*f, a) { 20 } else { 0 }
+                + if undoes(*f, a) { UNDOES } else { 0 }
                 + if *f == Func::Ln && is_times_e(a) { LOG_OF_E } else { 0 }
                 // −ln(2) rather than ln(1/2)
                 + if *f == Func::Ln && matches!(&**a, Expr::Num(q) if *q < Q::one()) { 1 } else { 0 }

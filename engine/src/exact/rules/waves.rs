@@ -124,7 +124,7 @@ fn angle_of(top: &Canon, bottom: &Canon) -> Option<Canon> {
     // Half a turn in 2u can't be told from its coefficients, but makes a quarter in u.
     [int(0), ratio(1, 2)].into_iter().map(|r| u.add(&Canon::num_pi(r))).find(|u| {
         let gap = || {
-            let gap = top.mul(&u.cos().ok()?).ok()?.add(&bottom.mul(&u.sin().ok()?).ok()?.neg());
+            let gap = top.mul(&arctan::cos(u).ok()?).ok()?.add(&bottom.mul(&arctan::sin(u).ok()?).ok()?.neg());
             trig::product_to_sum(&gap.cancel().ok()?).ok()
         };
         gap().is_some_and(|g| g.0.is_empty())
