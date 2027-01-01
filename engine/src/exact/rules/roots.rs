@@ -11,7 +11,7 @@
 
 use super::trig;
 use crate::Error;
-use crate::exact::canon::{Atom, Canon, IsZero, Mono, single};
+use crate::exact::canon::{Atom, Canon, Mono, single};
 use crate::exact::expr::{Expr, Func, Q, int, ratio};
 use crate::numeric;
 use num_bigint::BigInt;
@@ -22,14 +22,13 @@ use std::collections::{BTreeMap, BTreeSet};
 const MAX_ROOT: i64 = 8;
 const MAX_CONJUGATES: usize = 4;
 
-/// True only if `x` is proved to be zero. `is_zero` is asked about the value left once
-/// a root is gone.
-pub(crate) fn cancels(x: &Canon, is_zero: IsZero) -> bool {
+/// What `x` is zero because of, if it is, with one less root.
+pub(crate) fn undo(x: &Canon) -> Option<Canon> {
     let is_root = |(a, e): &(&Atom, &Q)| matches!(a, Atom::Sum(_)) && !e.is_integer();
     if !x.atoms().any(|f| is_root(&f)) {
-        return false;
+        return None;
     }
-    let Ok(x) = trig::clear_denominators(x) else { return false };
+    let x = trig::clear_denominators(x).ok()?;
     let mut roots: Vec<Atom> = x.atoms().filter(is_root).map(|(a, _)| a.clone()).collect();
     // Outermost first, since removing an inner root would leave the outer one behind.
     roots.sort_by_cached_key(|a| match a {
@@ -39,10 +38,10 @@ pub(crate) fn cancels(x: &Canon, is_zero: IsZero) -> bool {
     roots.dedup();
     // Removing any one root gives an equivalent question, so there is no need to try more.
     if let Some((a, b, k)) = roots.iter().find_map(|root| isolate(&x, root)) {
-        return equal_powers(&a, &b, k, is_zero).unwrap_or(false) && (k.is_odd() || !opposite(&a, &b));
+        return if k.is_odd() || !opposite(&a, &b) { power_gap(&a, &b, k).ok() } else { None };
     }
-    let Some(powers) = roots.iter().find_map(|root| by_power(&x, root)) else { return false };
-    norm(&powers).is_ok_and(|n| is_zero(&n)) && conjugates_are_not_zero(&powers)
+    let powers = roots.iter().find_map(|root| by_power(&x, root))?;
+    if conjugates_are_not_zero(&powers) { norm(&powers).ok() } else { None }
 }
 
 /// x = Σ coefficients[j] · root^j, where root^k is `radicand`.
@@ -118,9 +117,10 @@ fn isolate(x: &Canon, root: &Atom) -> Option<(Canon, Canon, i64)> {
     Some((Canon(a), Canon(b).neg(), k))
 }
 
-fn equal_powers(a: &Canon, b: &Canon, k: i64, is_zero: IsZero) -> Result<bool, Error> {
+/// a^k − b^k
+fn power_gap(a: &Canon, b: &Canon, k: i64) -> Result<Canon, Error> {
     let power = |x: &Canon| (0..k).try_fold(Canon::one(), |y, _| y.mul(x));
-    Ok(is_zero(&power(a)?.sub(&power(b)?)))
+    power(a)?.sub(&power(b)?).cancel()
 }
 
 /// False only if a + b is certainly not zero.

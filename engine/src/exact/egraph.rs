@@ -2,9 +2,10 @@
 //! because its API is still changing between releases.
 
 use crate::exact::canon::{Canon, canon_direct, factor};
+use crate::exact::decide::{MATCHING_BITS, MAX_COMPARED, touches};
 use crate::exact::expr::{Expr, Func, Q};
-use crate::exact::search::{self, Join, Rewrite, is_searchable};
-use crate::numeric;
+use crate::exact::search::{self, Join, Proof, Rewrite, is_searchable};
+use crate::numeric::{self, Ball};
 use egglog::ast::{Literal, Span};
 use egglog::constraint::{SimpleTypeConstraint, TypeConstraint};
 use egglog::prelude::{BaseSort, add_base_sort};
@@ -57,12 +58,14 @@ enum Node {
     PowQ(Value, Q),
     Pow(Value, Value),
     Call(Func, Value),
+    /// A value that is too long to be worth pulling apart.
+    Long(Canon),
 }
 
 impl Node {
     fn parts(&self) -> Vec<Value> {
         match self {
-            Node::Num(_) | Node::Pi | Node::E => vec![],
+            Node::Num(_) | Node::Pi | Node::E | Node::Long(_) => vec![],
             Node::PowQ(a, _) | Node::Call(_, a) => vec![*a],
             Node::Pow(a, b) => vec![*a, *b],
             Node::Add(_, xs) | Node::Mul(_, xs) => xs.clone(),
@@ -89,6 +92,7 @@ fn read_nodes(graph: &FullState) -> Result<Vec<Member>, egglog::Error> {
     read("Mul", &|x| Node::Mul(x[0], several(x[0])))?;
     read("PowQ", &|x| Node::PowQ(x[0], number(x[1])))?;
     read("Pow", &|x| Node::Pow(x[0], x[1]))?;
+    read("Long", &|x| Node::Long(graph.value_to_base::<Standard>(x[0]).0))?;
     for f in Func::ALL {
         read(f.head(), &|x| Node::Call(f, x[0]))?;
     }
@@ -202,6 +206,7 @@ impl<'a> Cheapest<'a> {
             Node::Call(Func::Ln, a) if self.times_e.contains(a) => 3 + LOG_OF_E,
             Node::Call(..) => 3,
             Node::Pi | Node::E => 1,
+            Node::Long(x) => cost(&x.to_expr()),
             // One that only has one part has to cost more than that part.
             Node::Add(_, xs) | Node::Mul(_, xs) if xs.len() < 2 => 1,
             Node::Add(_, xs) => xs.len() as u64 - 1,
@@ -210,6 +215,11 @@ impl<'a> Cheapest<'a> {
                 xs.len() as u64 - 1 - xs.iter().any(sign_or_divisor) as u64
             }
         }
+    }
+
+    /// Whether the cheapest way to write `class` has any of these in it, or is one of them.
+    fn contains_any(&self, class: &Value, these: &HashSet<Value>) -> bool {
+        !these.is_empty() && (these.contains(class) || self.nodes[class].parts().iter().any(|x| self.contains_any(x, these)))
     }
 
     /// The cheapest expression starting with this node.
@@ -225,6 +235,7 @@ impl<'a> Cheapest<'a> {
             Node::PowQ(a, q) => part(a).powq(q.clone()),
             Node::Pow(a, b) => part(a).pow(part(b)),
             Node::Call(f, a) => Expr::call(*f, part(a)),
+            Node::Long(x) => x.to_expr(),
         }
     }
 }
@@ -260,9 +271,27 @@ fn insert<'a, 'db: 'a>(graph: &mut impl Write<'a, 'db>, x: &Expr) -> Result<Valu
     }
 }
 
+/// As `insert`, for a value of any length.
+fn insert_value<'a, 'db: 'a>(graph: &mut impl Write<'a, 'db>, x: &Canon) -> Result<Value, egglog::Error> {
+    let written = x.to_expr();
+    if is_searchable(&written) {
+        return insert(graph, &written);
+    }
+    let x = graph.base_to_value(Standard(x.clone()));
+    graph.add("Long", (x,))
+}
+
 /// Adds a sum or product, whose parts are in no particular order.
 fn insert_several<'a, 'db: 'a>(graph: &mut impl Write<'a, 'db>, head: &str, xs: &[Expr]) -> Result<Value, egglog::Error> {
     let xs = xs.iter().map(|x| insert(graph, x)).collect::<Result<Vec<_>, _>>()?;
+    insert_parts(graph, head, xs)
+}
+
+fn insert_parts<'a, 'db: 'a>(
+    graph: &mut impl Write<'a, 'db>,
+    head: &str,
+    xs: impl IntoIterator<Item = Value>,
+) -> Result<Value, egglog::Error> {
     let xs = graph.container_to_value(MultiSetContainer { do_rebuild: true, data: xs.into_iter().collect() });
     graph.add(head, (xs,))
 }
@@ -380,12 +409,8 @@ pub(crate) fn cost(x: &Expr) -> u64 {
 }
 
 /// Returns forms equal to `seeds`, cheapest first. The seeds must all be equal.
-pub(crate) fn equal_forms(seeds: &[Expr]) -> Vec<Expr> {
-    let mut found = search(seeds).unwrap_or_else(|e| {
-        // The seeds alone are still a correct answer, just a less tidy one.
-        debug_assert!(false, "form search failed: {e}");
-        vec![]
-    });
+pub(crate) fn equal_forms(search: &mut Search, seeds: &[Expr]) -> Vec<Expr> {
+    let mut found = search.forms(seeds);
     for x in &found {
         debug_assert!(numeric::agree(x, &seeds[0]) != Some(false), "{x} isn't {}", seeds[0]);
     }
@@ -427,6 +452,8 @@ enum Action {
     /// As `Add`, for a product. What is joined is two of its parts, or one and what another
     /// divides by.
     Multiply(Join),
+    /// A class that might be zero, and its value.
+    Prove(Proof),
 }
 
 #[derive(Clone)]
@@ -436,6 +463,7 @@ struct RustRule {
     takes: Vec<ArcSort>,
     /// What it has worked out already, as the same values turn up in many places.
     known: Arc<Mutex<HashMap<Vec<Canon>, Vec<Expr>>>>,
+    proved: Arc<Mutex<HashSet<Canon>>>,
 }
 
 impl RustRule {
@@ -472,6 +500,15 @@ impl WritePrim for RustRule {
                     graph.union(class, x).ok()?;
                 }
             }
+            Action::Prove(proof) => {
+                let value = value(&graph, 1);
+                if self.proved.lock().unwrap().insert(value.clone()) {
+                    for reason in proof(&value) {
+                        let reason = insert_value(&mut graph, &reason).ok()?;
+                        graph.add("ZeroIf", (class, reason)).ok()?;
+                    }
+                }
+            }
             Action::Add(join) | Action::Multiply(join) => {
                 let (a, b) = (value(&graph, 2), value(&graph, 3));
                 let is_sum = matches!(self.action, Action::Add(_));
@@ -492,9 +529,8 @@ impl WritePrim for RustRule {
     }
 }
 
-/// Splits the nodes by whether they are in some way of writing `root` that costs no more
-/// than `limit`.
-fn worth_keeping<'a>(root: Value, nodes: &'a [Member], cheapest: &Cheapest, limit: u64) -> (Vec<&'a Member>, Vec<&'a Member>) {
+/// The nodes, by position, in some way of writing `root` that costs no more than `limit`.
+fn worth_keeping(root: Value, nodes: &[Member], cheapest: &Cheapest, limit: u64) -> HashSet<usize> {
     // What the rest of the cheapest whole that uses each class costs.
     let mut around = HashMap::from([(root, 0)]);
     let mut changed = true;
@@ -512,46 +548,58 @@ fn worth_keeping<'a>(root: Value, nodes: &'a [Member], cheapest: &Cheapest, limi
         }
     }
     let total = |class, node| Some(around.get(class)? + cheapest.cost(node)?);
-    nodes.iter().partition(|(class, node)| total(class, node).is_some_and(|x| x <= limit))
+    let kept = nodes.iter().enumerate().filter(|(_, (class, node))| total(class, node).is_some_and(|x| x <= limit));
+    kept.map(|(i, _)| i).collect()
 }
 
 /// Adds to the graph which classes are positive, either because of what they are made from
-/// or by calculating them. That is only tried once for each class, and only for those that
-/// have a node in `kept`. The ones it didn't work for are added to `unproved`.
-fn find_positive(
+/// or by calculating them, and which are only known not to be zero. Only looks at those that
+/// have a node in `kept`. Returns the ones that might be zero.
+fn find_signs(
     graph: &mut FullState,
     nodes: &[Member],
     kept: &[&Member],
     cheapest: &Cheapest,
-    unproved: &mut HashSet<Value>,
-) -> Result<(), egglog::Error> {
+    done: &mut Progress,
+) -> Result<HashSet<Value>, egglog::Error> {
+    let mut doubtful = HashSet::new();
     let mut before = HashSet::new();
     graph.constructor_enodes("Pos", |row| {
         before.insert(row.children[0]);
     })?;
-    let mut known = before.clone();
-    spread_positive(&mut known, nodes);
+    let mut positive = before.clone();
+    spread_positive(&mut positive, nodes);
     // The cheapest first, as they might be parts of the others.
     let mut classes: Vec<Value> = kept.iter().map(|(class, _)| *class).collect();
     classes.sort_by_key(|x| (cheapest.costs[x], *x));
+    classes.dedup();
     for class in classes {
-        if known.contains(&class) || unproved.contains(&class) {
+        if positive.contains(&class) || done.negative.contains(&class) {
             continue;
         }
         let x = cheapest.write(cheapest.nodes[&class]);
-        if is_searchable(&x) && numeric::sign_within(&x, 128) == Some(1) {
-            known.insert(class);
-            spread_positive(&mut known, nodes);
-        } else {
-            unproved.insert(class);
+        match numeric::sign_within(&x, MATCHING_BITS) {
+            Some(1) => {
+                positive.insert(class);
+                spread_positive(&mut positive, nodes);
+            }
+            Some(-1) => {
+                done.negative.insert(class);
+                graph.add("NonZero", (class,))?;
+            }
+            _ if cheapest.numbers.contains_key(&class) => {}
+            _ => {
+                doubtful.insert(class);
+            }
         }
     }
-    let mut found: Vec<Value> = known.difference(&before).copied().collect();
+    let mut found: Vec<Value> = positive.difference(&before).copied().collect();
     found.sort();
     for class in found {
         graph.add("Pos", (class,))?;
+        graph.add("NonZero", (class,))?;
     }
-    Ok(())
+    Ok(doubtful)
 }
 
 /// Adds everything that is positive because of what it is made from.
@@ -565,7 +613,7 @@ fn spread_positive(known: &mut HashSet<Value>, nodes: &[Member]) {
                 Node::Pi | Node::E => true,
                 Node::Add(_, xs) | Node::Mul(_, xs) => xs.iter().all(|x| known.contains(x)),
                 Node::PowQ(a, _) | Node::Pow(a, _) => known.contains(a),
-                Node::Call(..) => false,
+                Node::Call(..) | Node::Long(_) => false,
             };
             changed |= positive && known.insert(*class);
         }
@@ -576,99 +624,295 @@ fn spread_positive(known: &mut HashSet<Value>, nodes: &[Member]) {
 #[derive(Default)]
 struct Progress {
     values: HashMap<Expr, Option<Canon>>,
-    /// Classes that couldn't be shown to be positive.
-    unproved: HashSet<Value>,
+    /// Classes that are known to be negative.
+    negative: HashSet<Value>,
+    /// Goals that have had every way of writing them tried.
+    started: HashSet<Value>,
+    /// Pairs of classes that are being compared.
+    compared: HashSet<(Value, Value)>,
+}
+
+/// How far a search has got.
+struct Status {
+    /// How many nodes the rules can still use.
+    size: usize,
+    /// What the cheapest way to write everything that is being worked on costs.
+    least: u64,
+}
+
+/// A search for equal ways to write things, which also settles whether they are zero.
+pub(crate) struct Search {
+    graph: EGraph,
+    /// What to find simpler ways to write.
+    whole: Expr,
+    /// What to find out whether it is zero.
+    goals: Vec<Expr>,
+    done: Progress,
+    /// Whether egglog gave an error, after which there are no more answers.
+    failed: bool,
+}
+
+impl Search {
+    pub(crate) fn new(whole: &Expr) -> Search {
+        let mut search =
+            Search { graph: EGraph::default(), whole: whole.clone(), goals: vec![], done: Progress::default(), failed: false };
+        let started = search.start();
+        search.check(started);
+        search
+    }
+
+    fn check<T>(&mut self, result: Result<T, egglog::Error>) -> Option<T> {
+        debug_assert!(result.is_ok(), "search failed: {}", result.as_ref().err().map(|e| e.to_string()).unwrap_or_default());
+        self.failed |= result.is_err();
+        result.ok()
+    }
+
+    fn start(&mut self) -> Result<(), egglog::Error> {
+        // Always a new graph: clones of an EGraph share internal state, so cloning a
+        // prepared one gives errors when two searches run at once.
+        let graph = &mut self.graph;
+        add_base_sort(graph, StandardSort, span!())?;
+        graph.parse_and_run_program(None, LANGUAGE)?;
+        let sort = |name| graph.get_sort_by_name(name).expect("declared above").clone();
+        let (class, parts, value) = (sort("E"), sort("Es"), sort("Standard"));
+        let rewrites = search::REWRITES.iter().map(|(name, rewrite)| (*name, Action::Rewrite(*rewrite)));
+        let sums = search::SUMS.iter().map(|(name, join)| (*name, Action::Add(*join)));
+        let products = search::PRODUCTS.iter().map(|(name, join)| (*name, Action::Multiply(*join)));
+        let proofs = search::PROOFS.iter().map(|(name, proof)| (*name, Action::Prove(*proof)));
+        for (name, action) in rewrites.chain(sums).chain(products).chain(proofs) {
+            let takes = match action {
+                Action::Add(_) | Action::Multiply(_) => vec![class.clone(), parts.clone(), value.clone(), value.clone()],
+                Action::Rewrite(_) | Action::Prove(_) => vec![class.clone(), value.clone()],
+            };
+            graph.add_write_primitive(RustRule { name, action, takes, known: Arc::default(), proved: Arc::default() }, None);
+        }
+        graph.parse_and_run_program(None, RULES)?;
+        Ok(())
+    }
+
+    /// Finds out which of these are zero.
+    pub(crate) fn ask(&mut self, goals: Vec<Expr>) -> Vec<bool> {
+        self.goals = goals;
+        let ran = if self.failed { Ok(()) } else { self.run() };
+        self.check(ran);
+        let zero = self.graph.update(|mut graph| {
+            let nodes = read_nodes(&graph)?;
+            let zeros: HashSet<Value> = nodes.iter().filter(|(_, node)| is_nought(node)).map(|(class, _)| *class).collect();
+            self.goals.iter().map(|x| Ok(zeros.contains(&insert_goal(&mut graph, x)?))).collect::<Result<Vec<bool>, _>>()
+        });
+        let count = self.goals.len();
+        self.goals.clear();
+        self.check(zero).unwrap_or_else(|| vec![false; count])
+    }
+
+    /// Every way found to write the whole, which is the same as each of `seeds`. Nothing in
+    /// it can be left that might be undefined.
+    pub(crate) fn forms(&mut self, seeds: &[Expr]) -> Vec<Expr> {
+        self.whole = seeds[0].clone();
+        let found = if self.failed { Ok(vec![]) } else { self.find_forms(seeds) };
+        // The seeds alone are still a correct answer, just a less tidy one.
+        self.check(found).unwrap_or_default()
+    }
+
+    fn find_forms(&mut self, seeds: &[Expr]) -> Result<Vec<Expr>, egglog::Error> {
+        self.graph.update(|mut graph| insert_equal(&mut graph, seeds))?;
+        // There is something new to build on.
+        self.done.started.clear();
+        self.run()?;
+        let (root, nodes) = self.graph.update(|mut graph| {
+            // Looked up again because joining classes can change which value stands for them.
+            let root = insert(&mut graph, &self.whole)?;
+            Ok((root, read_nodes(&graph)?))
+        })?;
+        let cheapest = Cheapest::new(&nodes);
+        let mut variants: Vec<&Node> = nodes.iter().filter(|(class, _)| *class == root).map(|(_, node)| node).collect();
+        variants.sort_by_key(|node| cheapest.cost(node));
+        variants.truncate(VARIANTS);
+        Ok(variants.into_iter().map(|node| cheapest.write(node)).collect())
+    }
+
+    /// Applies the rules until the goals are settled, or if there aren't any until nothing
+    /// simpler turns up.
+    fn run(&mut self) -> Result<(), egglog::Error> {
+        let mut goals = self.goals.clone();
+        // Done separately because what is added can't be read until afterwards.
+        self.graph.update(|mut graph| {
+            if is_searchable(&self.whole) {
+                insert(&mut graph, &self.whole)?;
+            }
+            goals.iter().try_for_each(|x| insert_goal(&mut graph, x).map(|_| ()))
+        })?;
+        let asking = !goals.is_empty();
+        let (mut best, mut since_best) = (u64::MAX, 0);
+        for _ in 0..MAX_STEPS {
+            let status = self.graph.update(|mut graph| prepare(&mut graph, &self.whole, &mut goals, &mut self.done))?;
+            if asking && goals.is_empty() {
+                break;
+            }
+            since_best = if status.least < best { 0 } else { since_best + 1 };
+            best = best.min(status.least);
+            if status.size > MAX_NODES || since_best >= PATIENCE || !self.graph.step_rules("forms")?.updated {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn is_nought(node: &Node) -> bool {
+    matches!(node, Node::Num(q) if *q == Q::default())
+}
+
+/// Adds something that might be zero, in one piece if it is long.
+fn insert_goal(graph: &mut FullState, x: &Expr) -> Result<Value, egglog::Error> {
+    match canon_direct(x) {
+        Ok(value) if !is_searchable(x) => insert_value(graph, &value),
+        _ => insert(graph, x),
+    }
 }
 
 /// Gets the graph ready for the next step: fills in what the rules look up, and stops them
-/// from building on anything that only appears in long ways of writing `whole`. Returns how
-/// many nodes they can still use, and what the cheapest way costs.
-fn prepare(graph: &mut FullState, whole: &Expr, first: bool, done: &mut Progress) -> Result<(usize, u64), egglog::Error> {
-    let root = insert(graph, whole)?;
+/// from building on anything that only appears in long ways of writing what is being worked
+/// on. Goals that turned out to be zero are removed.
+fn prepare(graph: &mut FullState, whole: &Expr, goals: &mut Vec<Expr>, done: &mut Progress) -> Result<Status, egglog::Error> {
+    let mut roots = vec![];
+    if is_searchable(whole) {
+        roots.push(insert(graph, whole)?);
+    }
+    let asked = goals.iter().map(|x| insert_goal(graph, x)).collect::<Result<Vec<_>, _>>()?;
     let nodes = read_nodes(graph)?;
     let cheapest = Cheapest::new(&nodes);
-    let least = cheapest.costs[&root];
-    // Everything that was there to begin with gets one try.
-    let limit = if first { u64::MAX } else { least + SLACK };
-    let (mut kept, mut culled) = worth_keeping(root, &nodes, &cheapest, limit);
+    let is_zero = |x: &Value| cheapest.numbers.get(x).is_some_and(|q| **q == Q::default());
+    let mut left = asked.iter().map(|x| !is_zero(x));
+    goals.retain(|_| left.next().expect("one for each"));
+
+    // What would settle a goal is a goal too, and so on.
+    let mut open: Vec<Value> = asked.into_iter().filter(|x| !is_zero(x)).collect();
+    if !open.is_empty() {
+        let mut reasons: Vec<(Value, Value)> = vec![];
+        graph.constructor_enodes("ZeroIf", |row| reasons.push((row.children[0], row.children[1])))?;
+        graph.constructor_enodes("SameIf", |row| reasons.push((row.children[0], row.children[2])))?;
+        reasons.sort();
+        let mut i = 0;
+        while let Some(goal) = open.get(i).copied() {
+            let parts = worth_keeping(goal, &nodes, &cheapest, cheapest.costs[&goal]);
+            let inside: HashSet<Value> = parts.into_iter().map(|i| nodes[i].0).collect();
+            for (x, reason) in &reasons {
+                if inside.contains(x) && !is_zero(reason) && !open.contains(reason) {
+                    open.push(*reason);
+                }
+            }
+            i += 1;
+        }
+    }
+    for x in &open {
+        graph.add("Goal", (*x,))?;
+    }
+    roots.extend(&open);
+    roots.dedup();
+
+    let (mut keep, mut least, mut first) = (HashSet::new(), 0, false);
+    for root in roots {
+        least += cheapest.costs[&root];
+        // Everything that was there to begin with gets one try.
+        let new = done.started.insert(root);
+        first |= new;
+        let limit = if new { u64::MAX } else { cheapest.costs[&root] + SLACK };
+        keep.extend(worth_keeping(root, &nodes, &cheapest, limit));
+    }
     // A plain number can't get any simpler. If e·e⁻¹ or 1² were kept then it could take the
     // place of every 1, including those in what that gives.
-    culled.extend(kept.extract_if(.., |(class, node)| cheapest.numbers.contains_key(class) && !matches!(node, Node::Num(_))));
-    for (class, node) in &culled {
+    let stays = |i: &usize, (class, node): &Member| {
+        keep.contains(i) && (matches!(node, Node::Num(_)) || !cheapest.numbers.contains_key(class))
+    };
+    let mut kept: Vec<&Member> = vec![];
+    for (i, member) in nodes.iter().enumerate() {
+        if stays(&i, member) {
+            kept.push(member);
+            continue;
+        }
         // They are hidden rather than removed, or the rules would only find them again.
-        match node {
-            Node::Add(xs, _) => graph.subsume("Add", (*xs,))?,
-            Node::Mul(xs, _) => graph.subsume("Mul", (*xs,))?,
-            Node::PowQ(x, q) if cheapest.numbers.contains_key(class) => {
+        match member {
+            (_, Node::Add(xs, _)) => graph.subsume("Add", (*xs,))?,
+            (_, Node::Mul(xs, _)) => graph.subsume("Mul", (*xs,))?,
+            (class, Node::PowQ(x, q)) if cheapest.numbers.contains_key(class) => {
                 let q = graph.base_to_value(EggQ::new(q.clone()));
                 graph.subsume("PowQ", (*x, q))?;
             }
             _ => {}
         }
     }
-    find_positive(graph, &nodes, &kept, &cheapest, &mut done.unproved)?;
+    let doubtful = find_signs(graph, &nodes, &kept, &cheapest, done)?;
+    if !open.is_empty() {
+        compare_inputs(graph, &kept, &cheapest, done)?;
+    }
     for (class, node) in &kept {
         if let Node::Add(all, xs) | Node::Mul(all, xs) = node {
             for x in xs {
                 graph.add("Part", (*all, *x))?;
             }
         }
+        if node.parts().iter().any(|x| cheapest.contains_any(x, &doubtful)) {
+            // There is no use in working this out until what it depends on is settled.
+            continue;
+        }
         let x = cheapest.write(node).tidy();
-        if is_searchable(&x)
-            && let Some(value) = done.values.entry(x).or_insert_with_key(|x| canon_direct(x).ok())
-        {
+        let fits = is_searchable(&x) || matches!(node, Node::Long(_));
+        // Dividing by something that might be zero would take a long time to fail.
+        let work_out = |x: &Expr| numeric::real(x, MATCHING_BITS).and_then(|_| canon_direct(x).ok());
+        if fits && let Some(value) = done.values.entry(x).or_insert_with_key(work_out) {
             let value = graph.base_to_value(Standard(value.clone()));
+            if doubtful.contains(class) {
+                graph.add("Doubtful", (*class, value))?;
+                continue;
+            }
             graph.add("Value", (*class, value))?;
             if first || std::ptr::eq(node, cheapest.nodes[class]) {
                 graph.add("Simplest", (*class, value))?;
             }
         }
     }
-    Ok((kept.len(), least))
+    Ok(Status { size: kept.len(), least })
 }
 
-fn search(seeds: &[Expr]) -> Result<Vec<Expr>, egglog::Error> {
-    // Always a new graph: clones of an EGraph share internal state, so cloning a
-    // prepared one gives errors when two searches run at once.
-    let mut eg = EGraph::default();
-    add_base_sort(&mut eg, StandardSort, span!())?;
-    eg.parse_and_run_program(None, LANGUAGE)?;
-    let sort = |name| eg.get_sort_by_name(name).expect("declared above").clone();
-    let (class, parts, value) = (sort("E"), sort("Es"), sort("Standard"));
-    let rewrites = search::REWRITES.iter().map(|(name, rewrite)| (*name, Action::Rewrite(*rewrite)));
-    let sums = search::SUMS.iter().map(|(name, join)| (*name, Action::Add(*join)));
-    let products = search::PRODUCTS.iter().map(|(name, join)| (*name, Action::Multiply(*join)));
-    for (name, action) in rewrites.chain(sums).chain(products) {
-        let takes = match action {
-            Action::Add(_) | Action::Multiply(_) => vec![class.clone(), parts.clone(), value.clone(), value.clone()],
-            Action::Rewrite(_) => vec![class.clone(), value.clone()],
-        };
-        eg.add_write_primitive(RustRule { name, action, takes, known: Arc::default() }, None);
-    }
-    eg.parse_and_run_program(None, RULES)?;
-    eg.update(|mut graph| insert_equal(&mut graph, seeds))?;
-
-    let mut done = Progress::default();
-    let (mut best, mut since_best) = (u64::MAX, 0);
-    for step in 0..MAX_STEPS {
-        let (size, least) = eg.update(|mut graph| prepare(&mut graph, &seeds[0], step == 0, &mut done))?;
-        since_best = if least < best { 0 } else { since_best + 1 };
-        best = best.min(least);
-        if size > MAX_NODES || since_best >= PATIENCE || !eg.step_rules("forms")?.updated {
-            break;
+/// Asks whether the inputs of functions are equal where digits can't tell them apart, as
+/// equal inputs give equal results.
+fn compare_inputs(
+    graph: &mut FullState,
+    kept: &[&Member],
+    cheapest: &Cheapest,
+    done: &mut Progress,
+) -> Result<(), egglog::Error> {
+    let mut inputs: Vec<Value> = vec![];
+    for (_, node) in kept {
+        match node {
+            Node::Call(_, x) | Node::PowQ(x, _) => inputs.push(*x),
+            Node::Pow(x, y) => inputs.extend([*x, *y]),
+            _ => {}
         }
     }
-
-    let (root, nodes) = eg.update(|mut graph| {
-        // Looked up again because joining classes can change which value stands for them.
-        let root = insert(&mut graph, &seeds[0])?;
-        Ok((root, read_nodes(&graph)?))
-    })?;
-    let cheapest = Cheapest::new(&nodes);
-    let mut variants: Vec<&Node> = nodes.iter().filter(|(class, _)| *class == root).map(|(_, node)| node).collect();
-    variants.sort_by_key(|node| cheapest.cost(node));
-    variants.truncate(VARIANTS);
-    Ok(variants.into_iter().map(|node| cheapest.write(node)).collect())
+    inputs.sort_by_key(|x| (cheapest.costs[x], *x));
+    inputs.dedup();
+    let digits = |x: &Value| {
+        let x = cheapest.write(cheapest.nodes[x]);
+        numeric::sign_within(&x, MATCHING_BITS).filter(|s| *s != 0)?;
+        numeric::enclose(&x, MATCHING_BITS)
+    };
+    let inputs: Vec<(Value, Ball)> = inputs.iter().filter_map(|x| Some((*x, digits(x)?))).take(MAX_COMPARED).collect();
+    for (i, (x, a)) in inputs.iter().enumerate() {
+        for (y, b) in &inputs[..i] {
+            let Some(sign) = touches(a, b) else { continue };
+            if !done.compared.insert((*x, *y)) {
+                continue;
+            }
+            let minus_one = insert(graph, &Expr::int(-1))?;
+            let opposite = insert_parts(graph, "Mul", [minus_one, *y])?;
+            let (same, other) = if sign == 1 { (*y, opposite) } else { (opposite, *y) };
+            let gap = insert_parts(graph, "Add", [*x, other])?;
+            graph.add("SameIf", (*x, same, gap))?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -682,7 +926,7 @@ mod tests {
         let calls = Func::ALL.map(|f| Expr::call(f, Expr::Pi));
         let others = [half.clone(), Expr::E, Expr::Pi.powq(ratio(1, 3)), Expr::E.pow(Expr::Pi), Expr::Add(vec![Expr::Pi, half])];
         for x in calls.into_iter().chain(others) {
-            let found = search(std::slice::from_ref(&x)).unwrap();
+            let found = Search::new(&x).forms(std::slice::from_ref(&x));
             assert!(found.iter().any(|y| y.tidy() == x.tidy()), "{x}: {found:?}");
         }
     }

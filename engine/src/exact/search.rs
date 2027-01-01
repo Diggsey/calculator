@@ -1,11 +1,10 @@
 //! Searches for every way of writing a value, by applying every rule to every part of it.
 
 use crate::exact::canon::{Canon, canon_direct};
-use crate::exact::egraph;
+use crate::exact::egraph::{self, Search};
 use crate::exact::expr::{Expr, Q, int};
-use crate::exact::rules::{arctan, denest, hyperbolic, trig, waves};
+use crate::exact::rules::{arctan, denest, hyperbolic, logs, roots, trig, waves};
 use crate::numeric;
-use num_traits::Zero;
 
 /// Past this size the search is skipped and only the direct forms are shown.
 const MAX_SEARCH_SIZE: usize = 60;
@@ -22,6 +21,8 @@ pub(crate) fn is_searchable(x: &Expr) -> bool {
 pub(crate) type Rewrite = fn(&Canon) -> Vec<Expr>;
 /// Gives any number of ways to write the sum of two values, or the product or quotient.
 pub(crate) type Join = fn(&Canon, &Canon) -> Vec<Expr>;
+/// Gives any number of values, where if one of them is zero then so is the one given.
+pub(crate) type Proof = fn(&Canon) -> Vec<Canon>;
 
 /// The rules that are written in Rust, by what `rules.egg` calls them.
 pub(crate) const REWRITES: &[(&str, Rewrite)] = &[
@@ -43,6 +44,9 @@ pub(crate) const PRODUCTS: &[(&str, Join)] = &[
     ("divide-exponentials", |a, b| hyperbolic::divide(a, b).into_iter().collect()),
     ("divide-waves", |a, b| waves::divide(a, b).into_iter().collect()),
 ];
+/// The rules that prove things are zero.
+pub(crate) const PROOFS: &[(&str, Proof)] =
+    &[("undo-logs", logs::undo), ("undo-roots", |x| roots::undo(x).into_iter().collect())];
 
 fn standard_form(value: &Canon) -> Vec<Expr> {
     let mut out = vec![value.to_expr()];
@@ -75,15 +79,17 @@ fn rewrite_trig(value: &Canon) -> Vec<Expr> {
     out
 }
 
-/// Every way found of writing `value`, which is the same as `typed`.
-pub(crate) fn search(value: &Canon, typed: Option<&Expr>) -> Vec<Expr> {
+/// Every way found of writing `value`, which is the same as `typed`. Goes on with the search
+/// that settled what `value` is, if there was one.
+pub(crate) fn search(value: &Canon, typed: &Expr, started: Option<Search>) -> Vec<Expr> {
     let mut seeds = standard_form(value);
     if !is_searchable(&seeds[0]) {
         return seeds;
     }
-    seeds.extend(typed.cloned());
+    seeds.push(typed.clone());
     seeds.retain(is_searchable);
-    egraph::equal_forms(&seeds)
+    let mut search = started.unwrap_or_else(|| Search::new(&seeds[0]));
+    egraph::equal_forms(&mut search, &seeds)
 }
 
 /// The plain number that one of these forms works out to, such as 0 for ln(1).
@@ -91,9 +97,4 @@ pub(crate) fn number_among<'a>(value: &Canon, forms: impl IntoIterator<Item = &'
     let q = forms.into_iter().take(MAX_CHECKED).find_map(|x| canon_direct(x).ok()?.as_num())?;
     let agrees = numeric::agree(&value.to_expr(), &Expr::Num(q.clone())) != Some(false);
     agrees.then_some(q)
-}
-
-/// Whether the search shows that `value` is zero.
-pub(crate) fn hidden_zero(value: &Canon) -> bool {
-    number_among(value, &search(value, None)).is_some_and(|q| q.is_zero())
 }

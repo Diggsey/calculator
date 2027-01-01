@@ -2,7 +2,8 @@
 
 use crate::display::forms::{self, Found};
 use crate::display::views::{self, Form, View};
-use crate::exact::canon::{self, Canon};
+use crate::exact::canon::Canon;
+use crate::exact::decide;
 use crate::exact::expr::Expr;
 use crate::quantity::Quantity;
 use crate::quantity::units::{self, Unit};
@@ -19,8 +20,8 @@ struct Shown {
 
 impl Shown {
     fn new(x: &Expr) -> Result<Shown, Error> {
-        let value = canon::canon(x)?;
-        Ok(match forms::exact(x, &value)? {
+        let (value, search) = decide::solve(x)?;
+        Ok(match forms::exact(x, &value, search)? {
             Found::Listed(exact) => Shown { value, exact },
             Found::Number(q) => Shown { value: Canon::num(q.clone()), exact: vec![(Form::Simplest, Expr::Num(q))] },
         })

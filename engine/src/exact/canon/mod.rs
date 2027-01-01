@@ -3,7 +3,6 @@
 
 mod elementary;
 mod power;
-mod prove;
 mod reduce;
 mod write;
 
@@ -19,8 +18,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) use power::{factor, rational_power};
-pub(crate) use prove::IsZero;
-pub(crate) use reduce::{canon, canon_direct};
+pub(crate) use reduce::canon_direct;
 
 pub(crate) type Res<T> = Result<T, Error>;
 

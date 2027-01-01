@@ -12,7 +12,7 @@ pub mod functions;
 pub mod units;
 
 use crate::Error;
-use crate::exact::canon::canon;
+use crate::exact::decide::canon;
 use crate::exact::expr::{Expr, Q, int, ratio};
 use crate::quantity::units::{Dimension, FREQUENCY, Logarithm, Scale, Unit, ratio_of_kind};
 use num_traits::Zero;

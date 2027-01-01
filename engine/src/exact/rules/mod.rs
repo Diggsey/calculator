@@ -4,7 +4,6 @@
 pub(crate) mod algebraic;
 pub(crate) mod arctan;
 pub(crate) mod complex;
-pub(crate) mod congruence;
 pub(crate) mod cyclotomic;
 pub(crate) mod denest;
 pub(crate) mod factor;

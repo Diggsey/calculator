@@ -1,6 +1,6 @@
-; An expression only reaches this file after the exact core has proved that every
-; divisor is nonzero and every logarithm's argument is positive, so an existing
-; negative power is itself evidence that its base is nonzero.
+; What was typed comes here before it is known whether its divisors are zero, so nothing
+; cancels without a fact that says it can. The rules are all still true if 1/0 is taken to be
+; 0, so one that turns out to be zero can't be used to prove anything false.
 ;
 ; Sums and products hold all of their parts in no particular order, so no rules are
 ; needed for reordering or regrouping.
@@ -22,7 +22,9 @@
     (Atan E)
     (Sinh E)
     (Cosh E)
-    (Tanh E))
+    (Tanh E)
+    ; Something too long to pull apart, which can still have its value looked at.
+    (Long Standard))
   (sort Es (MultiSet E)))
 (sort Groups (MultiSet Es))
 (sort WithPart (UnstableFn (E) Es))
@@ -31,12 +33,22 @@
 ; These are kept up to date from Rust, between steps.
 ; Strictly positive, because of what it is made from or by calculating it.
 (relation Pos (E))
+(relation NonZero (E))
+; What the search is asked about: whether these are zero.
+(relation Goal (E))
 ; Each part of a sum or product.
 (relation Part (Es E))
 ; The value of something, in standard form. Ways of writing it that egglog doesn't know to
 ; be equal can have different ones.
 (relation Value (E Standard))
+; The same for what might be zero, which only the rules that could prove it are used on.
+(relation Doubtful (E Standard))
 ; The value of the cheapest way of writing something, for rules that are slow.
 (relation Simplest (E Standard))
+
+; The first is zero if the second is.
+(relation ZeroIf (E E))
+; The first two are equal if the third is zero.
+(relation SameIf (E E E))
 
 (ruleset forms)

@@ -1,7 +1,7 @@
 //! Works out what the text of a calculation comes to, as an exact quantity.
 
 use crate::Error;
-use crate::exact::canon::canon;
+use crate::exact::decide::canon;
 use crate::exact::expr::{Expr, int, ratio};
 use crate::quantity::Quantity;
 use crate::quantity::functions;

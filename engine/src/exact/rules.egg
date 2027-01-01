@@ -1,3 +1,23 @@
+; Proving that things are zero. The steps that are worked out in Rust say what else would have
+; to be zero, and those are then goals themselves.
+(rule ((Doubtful e x)) ((standard-form e x)) :ruleset forms)
+(rule ((Goal e) (Doubtful e x)) ((undo-logs e x)) :ruleset forms)
+(rule ((Goal e) (Doubtful e x)) ((undo-roots e x)) :ruleset forms)
+(rule ((ZeroIf e f) (= f (Num q)) (= q (bigrat (bigint 0) (bigint 1)))) ((union e f)) :ruleset forms)
+(rule ((SameIf x y f) (= f (Num q)) (= q (bigrat (bigint 0) (bigint 1)))) ((union x y)) :ruleset forms)
+(rule ((= e (Mul m)) (Part m x) (= x (Num q)) (= q (bigrat (bigint 0) (bigint 1)))) ((union e x)) :ruleset forms)
+; Equal values, however they were written.
+(rule ((Value a x) (Value b x)) ((union a b)) :ruleset forms)
+; The function of a negative.
+(rule ((= e (Sin x)) (= x (Mul m)) (Part m y) (= y (Num (bigrat (bigint -1) (bigint 1)))) (= r (multiset-remove m y)))
+      ((union e (Mul (multiset-of y (Sin (Mul r)))))) :ruleset forms)
+(rule ((= e (Cos x)) (= x (Mul m)) (Part m y) (= y (Num (bigrat (bigint -1) (bigint 1)))) (= r (multiset-remove m y)))
+      ((union e (Cos (Mul r)))) :ruleset forms)
+(rule ((= e (Atan x)) (= x (Mul m)) (Part m y) (= y (Num (bigrat (bigint -1) (bigint 1)))) (= r (multiset-remove m y)))
+      ((union e (Mul (multiset-of y (Atan (Mul r)))))) :ruleset forms)
+(rule ((= e (Pow a x)) (= x (Mul m)) (Part m y) (= y (Num (bigrat (bigint -1) (bigint 1)))) (= r (multiset-remove m y)))
+      ((union e (PowQ (Pow a (Mul r)) (bigrat (bigint -1) (bigint 1))))) :ruleset forms)
+
 ; These work out what to add in Rust, and are listed in search.rs.
 (rule ((Value e x)) ((standard-form e x)) :ruleset forms)
 (rule ((Simplest e x)) ((rewrite-trig e x)) :ruleset forms)
@@ -91,8 +111,7 @@
       ((union e (Mul (multiset-of (PowQ y q) (PowQ (Mul r) q))))) :ruleset forms)
 (rule ((= e (PowQ x q)) (= q (bigrat (bigint -1) (bigint 1))) (= x (Mul k)) (Part k y) (= r (multiset-remove k y)) (> (multiset-length r) 0))
       ((union e (Mul (multiset-of (PowQ y q) (PowQ (Mul r) q))))) :ruleset forms)
-; Nothing is ever divided by zero, so this is true even of what isn't known to be positive.
-(rule ((= e (Mul m)) (Part m x) (= r (multiset-remove m x)) (Part m y) (= y (PowQ x q)) (= q (bigrat (bigint -1) (bigint 1))) (= s (multiset-remove r y)))
+(rule ((= e (Mul m)) (Part m x) (= r (multiset-remove m x)) (Part m y) (= y (PowQ x q)) (= q (bigrat (bigint -1) (bigint 1))) (= s (multiset-remove r y)) (NonZero x))
       ((union e (Mul (multiset-insert s (Num (bigrat (bigint 1) (bigint 1))))))) :ruleset forms)
 ; Small whole powers of numbers, so that 2·ln(3) can become ln(9). `pow` is matched
 ; rather than called in the action, where failing on a fractional q would be fatal.

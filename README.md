@@ -54,10 +54,11 @@ The engine, in `engine/src`, in the order that a calculation goes through it:
   prefixes, and `mod.rs` picks which to show. `functions.rs` lists every function and constant,
   for the parser and for frontends to build help or buttons from.
 - `exact/` holds values. `expr.rs` is a value as it might be written, and `canon/` reduces that
-  to a sum of products of irreducible parts. This decides most equalities outright, and
-  `canon/prove.rs` tries every proof on the rest, including whether a divisor is zero.
+  to a sum of products of irreducible parts. This decides most equalities outright.
   `egraph.rs` finds other ways to write a value with egglog, which applies the rules in
   `rules.egg` in every order. Some of those are written in Rust, and `search.rs` lists them.
+  `decide.rs` asks the same search about anything that digits can't tell from zero, such as a
+  divisor, and nothing cancels until it is known not to be zero.
   "Simplest" is the cost function in `egraph.rs`: few symbols, short integers, no roots in
   denominators.
 - `numeric/` computes decimals with a proven error bound, and double-checks every form before
@@ -82,8 +83,6 @@ The identities are in `engine/src/exact/rules`:
 - `hyperbolic.rs` writes powers of e as sinh, cosh and tanh where that is shorter.
 - `logs.rs` proves relations between logarithms by undoing them a layer at a time.
 - `roots.rs` proves relations between roots by raising both sides to a power.
-- `congruence.rs` combines functions whose inputs are proved to be related, so equal inputs
-  always give equal results.
 - `factor.rs` factors sums as polynomials.
 - `denest.rs` simplifies roots inside roots, by solving for the simpler form.
 - `field.rs` finds roots of sums of roots, such as ∛(∛2 − 1), and perfect powers.

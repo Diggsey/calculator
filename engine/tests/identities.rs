@@ -171,6 +171,28 @@ fn a_divisor_is_judged_as_it_would_be_alone() {
     }
     let tan = evaluate("tan(pi/2 + ln(1 + sqrt(2)) + ln(sqrt(2) - 1))", &Vars::new());
     assert!(matches!(tan, Err(Error::Domain(_))));
+    check(&[("asin(ln(1 + 2pi + pi^2)/2 - ln(1 + pi) + 1)", "π/2"), ("acos(ln(1 + sqrt(2)) + ln(sqrt(2) - 1) - 1)", "π")]);
+}
+
+#[test]
+fn nothing_cancels_with_a_divisor_that_is_zero() {
+    let zeros = ["(ln(1 + 2pi + pi^2) - 2ln(1 + pi))", "(sin(2) - 2sin(1)cos(1))", "(sqrt(pi^2 + pi^3) - pi sqrt(1 + pi))"];
+    for z in zeros {
+        for x in ["Z/Z", "Z^2/Z", "1/(1/Z)", "1/Z - 1/Z", "2 + 3Z/Z", "Z^-2 Z^2"] {
+            let x = x.replace('Z', z);
+            assert!(matches!(evaluate(&x, &Vars::new()), Err(Error::DivisionByZero)), "{x}");
+        }
+    }
+}
+
+#[test]
+fn equal_inputs_give_equal_results() {
+    // None of these is zero, but there is something in each that only a proof can cancel.
+    check(&[
+        ("sin(ln(1 + sqrt(2))) + sin(ln(sqrt(2) - 1)) + 5", "5"),
+        ("floor(sqrt(pi^2 + pi^3) - pi sqrt(1 + pi) + 4)", "4"),
+        ("cos(ln(ln(1 + 2pi + pi^2)))/cos(ln(2ln(1 + pi)))", "1"),
+    ]);
 }
 
 #[test]

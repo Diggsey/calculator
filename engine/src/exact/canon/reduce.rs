@@ -1,52 +1,30 @@
 //! Turns expressions into their standard form.
 
 use super::power::gather_powers;
-use super::prove::{is_zero, proving};
-use super::{Atom, Canon, IsZero, Mono, Res};
+use super::{Atom, Canon, Mono, Res};
 use crate::Error;
 use crate::exact::cache::{Cache, cached};
 use crate::exact::expr::{Expr, Func, int, ratio};
-use crate::exact::rules::{algebraic, arctan, congruence, logs, roots, trig};
+use crate::exact::rules::{algebraic, arctan, logs, roots, trig};
 use num_integer::Integer;
 
-/// How much to do to recognise what is equal.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Effort {
-    /// Only what follows from working it out.
-    Direct,
-    /// Every proof there is.
-    Full,
-}
-
-/// The standard form of an expression. A value that can be shown to be zero by any means
-/// the calculator has comes back as exactly zero, wherever it is in the expression, so a
-/// divisor is judged just as it would be on its own.
-pub(crate) fn canon(x: &Expr) -> Res<Canon> {
-    normalize(x, Effort::Full)
-}
-
-/// As `canon`, but without the proofs. Used on what the search for other forms finds.
-pub(crate) fn canon_direct(x: &Expr) -> Res<Canon> {
-    normalize(x, Effort::Direct)
-}
-
 thread_local! {
-    static KNOWN: Cache<(Expr, Effort), Canon> = const { Cache::new() };
+    static KNOWN: Cache<Expr, Canon> = const { Cache::new() };
 }
 
-fn normalize(x: &Expr, effort: Effort) -> Res<Canon> {
+/// The standard form of an expression, as far as working it out shows. An error if that
+/// depends on whether something is zero, and this isn't enough to tell.
+pub(crate) fn canon_direct(x: &Expr) -> Res<Canon> {
     crate::stop::check();
-    let find = |x: &Expr| Ok(finish(algebraic::resolve(reduce(x, effort)?)?, effort));
-    // Fewer proofs are tried within another proof, so that isn't the last word.
-    if x.children().is_empty() || proving() {
+    let find = |x: &Expr| Ok(finish(algebraic::resolve(reduce(x)?)?));
+    if x.children().is_empty() {
         return find(x);
     }
-    cached(&KNOWN, (x.clone(), effort), |(x, _)| find(x))
+    cached(&KNOWN, x.clone(), |x| find(x))
 }
 
-/// The last steps for a value: combines what is proved equal, and recognises zero.
-fn finish(x: Canon, effort: Effort) -> Canon {
-    let full = effort == Effort::Full;
+/// The last steps for a value: combines what is equal, and recognises zero.
+fn finish(x: Canon) -> Canon {
     let mut x = trig::simplify(gather_powers(x));
     if let Some(q) = logs::quotient(&x) {
         return Canon::num(q);
@@ -54,18 +32,14 @@ fn finish(x: Canon, effort: Effort) -> Canon {
     if let Some(y) = roots::three_cube_roots(&x) {
         x = y;
     }
-    let proof: IsZero = if full { is_zero } else { algebraic::vanishes };
-    if let Some(y) = arctan::combine(&x, proof) {
+    if let Some(y) = arctan::combine(&x) {
         x = trig::simplify(y);
     }
-    if full && let Some(y) = congruence::unify(&x, is_zero) {
-        x = trig::simplify(y);
-    }
-    if full && x.as_num().is_none() && is_zero(&x) { Canon::default() } else { x }
+    if algebraic::vanishes(&x) { Canon::default() } else { x }
 }
 
-fn reduce(x: &Expr, effort: Effort) -> Res<Canon> {
-    let go = |x: &Expr| normalize(x, effort);
+fn reduce(x: &Expr) -> Res<Canon> {
+    let go = canon_direct;
     match x {
         Expr::Num(q) => Ok(Canon::num(q.clone())),
         Expr::Pi => Ok(Canon::atom(Atom::Pi)),
@@ -111,7 +85,7 @@ fn reduce(x: &Expr, effort: Effort) -> Res<Canon> {
             let a = go(a)?;
             let asin = |a: &Canon| -> Res<Canon> {
                 let square = Canon::one().sub(&a.mul(a)?);
-                let square = finish(algebraic::resolve(square.cancel()?)?, effort);
+                let square = finish(algebraic::resolve(square.cancel()?)?);
                 match square.sign()? {
                     0 => Ok(Canon::num_pi(ratio(a.sign()? as i64, 2))),
                     1 if let Some(r) = arctan::acos_fraction(a) => Ok(Canon::num_pi(ratio(1, 2) - r)),
@@ -137,7 +111,7 @@ fn reduce(x: &Expr, effort: Effort) -> Res<Canon> {
                 Func::Cos => a.cos(),
                 Func::Sin => a.sin(),
                 Func::Tan => {
-                    let c = finish(a.cos()?, effort);
+                    let c = finish(a.cos()?);
                     if c.0.is_empty() {
                         return Err(Error::Domain("tan is undefined at odd multiples of π/2"));
                     }

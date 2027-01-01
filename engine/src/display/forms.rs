@@ -3,7 +3,7 @@
 use crate::Error;
 use crate::display::views::Form;
 use crate::exact::canon::Canon;
-use crate::exact::egraph::cost;
+use crate::exact::egraph::{Search, cost};
 use crate::exact::expr::{Expr, Q, int};
 use crate::exact::search::{number_among, search};
 use crate::numeric;
@@ -36,7 +36,7 @@ fn shape(x: &Expr) -> Option<Form> {
 
 /// Exact forms with their labels, simplest first. Also returns a plain number equal to
 /// `value` if the search exposed one that `value` itself doesn't show.
-pub(crate) fn exact(original: &Expr, value: &Canon) -> Result<Found, Error> {
+pub(crate) fn exact(original: &Expr, value: &Canon, started: Option<Search>) -> Result<Found, Error> {
     let expanded = value.to_expr();
     // The exact core and this check share no code beyond the expression type.
     if numeric::agree(original, &expanded) == Some(false) {
@@ -46,7 +46,7 @@ pub(crate) fn exact(original: &Expr, value: &Canon) -> Result<Found, Error> {
         return Ok(Found::Listed(vec![(Form::Simplest, expanded)]));
     }
     let entered = original.tidy();
-    let mut found = search(value, Some(&entered));
+    let mut found = search(value, &entered, started);
     if let Some(q) = number_among(value, &found) {
         return Ok(Found::Number(q));
     }

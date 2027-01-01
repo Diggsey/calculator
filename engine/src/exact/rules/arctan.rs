@@ -16,7 +16,7 @@ use super::denest::powers;
 use super::factor::linear_roots;
 use super::{algebraic, waves};
 use crate::Error;
-use crate::exact::canon::{Atom, Canon, IsZero, Mono, Res, merge, single};
+use crate::exact::canon::{Atom, Canon, Mono, Res, merge, single};
 use crate::exact::expr::{Expr, Func, Q, int, ratio};
 use crate::numeric;
 use num_bigint::BigInt;
@@ -81,7 +81,7 @@ fn find_fraction<'a>(angle: Expr, xs: impl IntoIterator<Item = &'a Canon>, prove
 }
 
 /// The r for which Σ n·atan(x) is exactly r·π, if there is one.
-fn fraction_of_pi(parts: &[Part], is_zero: IsZero) -> Option<Q> {
+fn fraction_of_pi(parts: &[Part]) -> Option<Q> {
     let term = |(x, n): &Part| Expr::Mul(vec![Expr::int(*n), Expr::call(Func::Atan, x.to_expr())]);
     let angle = Expr::Add(parts.iter().map(term).collect());
     find_fraction(angle, parts.iter().map(|(x, _)| x), |r| {
@@ -91,7 +91,7 @@ fn fraction_of_pi(parts: &[Part], is_zero: IsZero) -> Option<Q> {
             let gap = z.im.mul(&angle.cos()?)?.add(&z.re.mul(&angle.sin()?)?.neg());
             algebraic::resolve(gap.cancel()?)
         };
-        gap().is_ok_and(|g| is_zero(&g))
+        gap().is_ok_and(|g| algebraic::vanishes(&g))
     })
 }
 
@@ -125,7 +125,7 @@ fn atan_by(x: &Canon, undo_waves: &dyn Fn(&Canon) -> Option<Canon>) -> Res<Canon
     if let Some(angle) = undo_tangent(x).or_else(|| nearest_turn(undo_waves(x)?)) {
         return Ok(angle);
     }
-    if let Some(r) = fraction_of_pi(&[(x.clone(), 1)], algebraic::vanishes) {
+    if let Some(r) = fraction_of_pi(&[(x.clone(), 1)]) {
         return Ok(Canon::num_pi(r));
     }
     Ok(plain(single(Atom::Atan(x.clone()), Q::one())))
@@ -239,7 +239,7 @@ pub(crate) fn cosine(x: &Canon) -> Option<Canon> {
 }
 
 /// Replaces sums of arctangents by the multiples of π that they come to.
-pub(crate) fn combine(x: &Canon, is_zero: IsZero) -> Option<Canon> {
+pub(crate) fn combine(x: &Canon) -> Option<Canon> {
     // Collect the arctangents that multiply the same other atoms.
     let mut groups: BTreeMap<Mono, Vec<(Mono, Canon, Q)>> = BTreeMap::new();
     for (m, q) in &x.0 {
@@ -263,14 +263,14 @@ pub(crate) fn combine(x: &Canon, is_zero: IsZero) -> Option<Canon> {
             let whole = |q: &Q| (q * Q::from_integer(d.clone())).to_integer();
             let g = chosen.iter().fold(BigInt::zero(), |g, t| g.gcd(&whole(&t.2)));
             let parts: Option<Vec<Part>> = chosen.iter().map(|(_, y, q)| Some((y.clone(), (whole(q) / &g).to_i64()?))).collect();
-            let Some(r) = parts.and_then(|p| fraction_of_pi(&p, is_zero)) else { continue };
+            let Some(r) = parts.and_then(|p| fraction_of_pi(&p)) else { continue };
             let mut rest = x.clone();
             for (m, ..) in &chosen {
                 rest.0.remove(m);
             }
             let total = Canon::num_pi(r * Q::new(g, d)).mul(&plain(others.clone())).ok()?;
             let next = rest.add(&total);
-            return Some(combine(&next, is_zero).unwrap_or(next));
+            return Some(combine(&next).unwrap_or(next));
         }
     }
     None

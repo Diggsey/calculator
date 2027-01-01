@@ -19,7 +19,8 @@
 //! what was typed
 //!   └► Syntax              syntax         how it is written, with its brackets
 //!        └► Quantity       quantity       an Expr, which is the exact value, and its unit
-//!             └► Canon     exact::canon   the one standard form, to prove things equal
+//!             └► Canon     exact::canon   the one standard form, once exact::decide has
+//!                  │                      settled what is zero
 //!                  ├► Exprs    exact::search   equal ways to write it ─► Syntax
 //!                  └► decimal  numeric         with proven bounds     ─► Syntax
 //!

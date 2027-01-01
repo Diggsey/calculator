@@ -5,9 +5,9 @@
 //! step settles logarithms nested to any depth.
 
 use super::field;
-use crate::Error;
-use crate::exact::canon::{Atom, Canon, IsZero, Mono, single};
+use crate::exact::canon::{Atom, Canon, Mono, single};
 use crate::exact::expr::{Q, int};
+use crate::numeric;
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::{One, Signed};
@@ -22,19 +22,34 @@ struct Group {
     rest: Canon,
 }
 
-/// True only if `x` is proved to be zero. `is_zero` is asked about the values left once
-/// a layer of logarithms is gone.
-pub(crate) fn cancels(x: &Canon, is_zero: IsZero) -> bool {
-    let is_log = |a: &Atom| matches!(a, Atom::Ln(_));
-    if !x.atoms().any(|(a, _)| is_log(a)) {
-        return false;
+/// What `x` is zero because of, if it is, with one less layer of logarithms.
+pub(crate) fn undo(x: &Canon) -> Vec<Canon> {
+    if !x.atoms().any(|(a, _)| matches!(a, Atom::Ln(_))) {
+        return vec![];
     }
-    let Ok(x) = super::trig::clear_denominators(x) else { return false };
+    let Ok(x) = super::trig::clear_denominators(x) else { return vec![] };
     // Where terms multiply several logarithms, or have none, there is a choice of how to
     // group them. Any grouping in which every group is zero is a proof.
-    [(false, false), (false, true), (true, false), (true, true)]
+    let mut out: Vec<Canon> = [(false, false), (false, true), (true, false), (true, true)]
         .into_iter()
-        .any(|(last, together)| groups(&x, last, together).values().all(|g| group_is_zero(g, is_zero).unwrap_or(false)))
+        .filter_map(|(last, together)| {
+            let mut gaps = groups(&x, last, together).values().map(gap).collect::<Option<Vec<_>>>()?;
+            gaps.retain(|g| !g.0.is_empty());
+            let open = |g: &Canon| numeric::sign_within(&g.to_expr(), 256).is_none();
+            gaps.iter().all(open).then(|| together_zero(&gaps))?
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Something that is only zero if all of these are, as none of their squares is negative.
+fn together_zero(gaps: &[Canon]) -> Option<Canon> {
+    match gaps {
+        [gap] => Some(gap.clone()),
+        gaps => gaps.iter().try_fold(Canon::default(), |sum, x| Some(sum.add(&x.mul(x).ok()?))),
+    }
 }
 
 /// The fraction equal to a quotient of logarithms, when both are of powers of one number.
@@ -91,22 +106,22 @@ fn groups(x: &Canon, last: bool, together: bool) -> BTreeMap<Mono, Group> {
     out
 }
 
-fn group_is_zero(g: &Group, is_zero: IsZero) -> Result<bool, Error> {
+/// What is zero exactly when this group is.
+fn gap(g: &Group) -> Option<Canon> {
     if g.logs.is_empty() {
-        return Ok(is_zero(&g.rest));
+        return Some(g.rest.clone());
     }
     let scale = g.logs.iter().fold(BigInt::one(), |d, (_, q)| d.lcm(q.denom()));
     let scale = Q::from_integer(scale);
-    let mut sides = [g.rest.scale(&scale).exp()?, Canon::one()];
+    let mut sides = [g.rest.scale(&scale).exp().ok()?, Canon::one()];
     for (arg, q) in &g.logs {
         let n = q * &scale;
         if n.abs() > int(MAX_POWER as i64) {
-            return Ok(false);
+            return None;
         }
         let side = &mut sides[n.is_negative() as usize];
-        *side = side.mul(&arg.pow(&n.abs())?)?;
+        *side = side.mul(&arg.pow(&n.abs()).ok()?).ok()?;
     }
     let [left, right] = sides;
-    let gap = left.sub(&right).cancel()?;
-    Ok(is_zero(&gap))
+    left.sub(&right).cancel().ok()
 }

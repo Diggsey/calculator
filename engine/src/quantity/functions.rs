@@ -6,7 +6,7 @@
 //! out exactly, and give an error rather than guess if it can't be settled.
 
 use crate::Error;
-use crate::exact::canon::canon;
+use crate::exact::decide::canon;
 use crate::exact::expr::{Expr, Func, Q, int, ratio};
 use crate::numeric;
 use crate::quantity::Quantity;
