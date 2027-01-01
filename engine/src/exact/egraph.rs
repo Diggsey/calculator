@@ -3,7 +3,7 @@
 
 use crate::exact::canon::{Canon, canon_direct, factor};
 use crate::exact::expr::{Expr, Func, Q};
-use crate::exact::search::{self, Rewrite, is_searchable};
+use crate::exact::search::{self, Join, Rewrite, is_searchable};
 use crate::numeric;
 use egglog::ast::{Literal, Span};
 use egglog::constraint::{SimpleTypeConstraint, TypeConstraint};
@@ -15,7 +15,7 @@ use egglog::{
     WriteState, span,
 };
 use num_traits::{One, Signed, ToPrimitive};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 const LANGUAGE: &str = include_str!("language.egg");
@@ -30,6 +30,9 @@ const PATIENCE: usize = 8;
 /// a little more but takes a lot longer.
 const SLACK: u64 = 6;
 const VARIANTS: usize = 40;
+
+/// What it costs to leave a power of e in a logarithm, as in ln(2√e) for 1/2 + ln(2).
+const LOG_OF_E: u64 = 5;
 
 fn digits(q: &Q) -> u64 {
     let len = |n: &num_bigint::BigInt| n.abs().to_string().len() as u64;
@@ -108,12 +111,32 @@ fn writable(nodes: &[Member], allowed: impl Fn(&Node) -> bool) -> HashSet<Value>
     found
 }
 
+/// The classes that can only be written as a product with a power of e in it, or a power of
+/// one.
+fn times_e(nodes: &[Member]) -> HashSet<Value> {
+    let classes = |matches: &dyn Fn(&Node) -> bool| -> HashSet<Value> {
+        nodes.iter().filter(|(_, node)| matches(node)).map(|(class, _)| *class).collect()
+    };
+    let e = classes(&|node| matches!(node, Node::E));
+    let powers = classes(&|node| match node {
+        Node::E => true,
+        Node::PowQ(b, _) | Node::Pow(b, _) => e.contains(b),
+        _ => false,
+    });
+    let product = |node: &Node| matches!(node, Node::Mul(_, xs) if xs.iter().any(|x| powers.contains(x)));
+    let products = &classes(&product) - &classes(&|node| !product(node));
+    let either = |node: &Node| product(node) || matches!(node, Node::PowQ(b, _) if products.contains(b));
+    &classes(&either) - &classes(&|node| !either(node))
+}
+
 /// The cheapest way to write each class.
 struct Cheapest<'a> {
     numbers: HashMap<Value, &'a Q>,
     /// What can be written without any root, and without the root of a plain number.
     rootless: HashSet<Value>,
     not_nested: HashSet<Value>,
+    /// What can only be written as a product with a power of e in it, or a power of one.
+    times_e: HashSet<Value>,
     costs: HashMap<Value, u64>,
     nodes: HashMap<Value, &'a Node>,
 }
@@ -129,7 +152,8 @@ impl<'a> Cheapest<'a> {
             .collect();
         let rootless = writable(nodes, |node| !matches!(node, Node::PowQ(_, q) if !q.is_integer()));
         let not_nested = writable(nodes, |node| !matches!(node, Node::PowQ(a, q) if !q.is_integer() && numbers.contains_key(a)));
-        let mut found = Cheapest { numbers, rootless, not_nested, costs: HashMap::new(), nodes: HashMap::new() };
+        let mut found =
+            Cheapest { numbers, rootless, not_nested, times_e: times_e(nodes), costs: HashMap::new(), nodes: HashMap::new() };
         // A class can get cheaper after something that uses it was priced, so this goes
         // round until nothing changes.
         let mut changed = true;
@@ -175,6 +199,7 @@ impl<'a> Cheapest<'a> {
                 exponent_cost(q) + awkward
             }
             Node::Pow(..) => 2,
+            Node::Call(Func::Ln, a) if self.times_e.contains(a) => 3 + LOG_OF_E,
             Node::Call(..) => 3,
             Node::Pi | Node::E => 1,
             // One that only has one part has to cost more than that part.
@@ -296,6 +321,16 @@ fn undoes(f: Func, arg: &Expr) -> bool {
     matches!(f, Func::Sin | Func::Cos | Func::Tan) && matches!(inner, Expr::Call(Func::Asin | Func::Acos | Func::Atan, _))
 }
 
+/// Whether this is a product with a power of e in it, or a power of one.
+fn is_times_e(x: &Expr) -> bool {
+    let is_power = |x: &Expr| matches!(x, Expr::E) || matches!(x, Expr::Pow(b, _) if **b == Expr::E);
+    match x {
+        Expr::Mul(xs) => xs.iter().any(is_power),
+        Expr::Pow(b, _) => is_times_e(b),
+        _ => false,
+    }
+}
+
 /// What "simplest" means: few symbols, short integers, no roots in denominators. This is
 /// on the same scale as `Cheapest::own_cost`, plus penalties that need to see more than one
 /// node at a time.
@@ -336,7 +371,10 @@ pub(crate) fn cost(x: &Expr) -> u64 {
                     Expr::Mul(xs) => matches!(&xs[0], Expr::Num(q) if q.is_negative()),
                     _ => false,
                 };
-            3 + cost(a) + if undoes(*f, a) { 20 } else { 0 } + if negative { 3 } else { 0 }
+            3 + cost(a)
+                + if undoes(*f, a) { 20 } else { 0 }
+                + if *f == Func::Ln && is_times_e(a) { LOG_OF_E } else { 0 }
+                + if negative { 3 } else { 0 }
         }
     }
 }
@@ -348,6 +386,9 @@ pub(crate) fn equal_forms(seeds: &[Expr]) -> Vec<Expr> {
         debug_assert!(false, "form search failed: {e}");
         vec![]
     });
+    for x in &found {
+        debug_assert!(numeric::agree(x, &seeds[0]) != Some(false), "{x} isn't {}", seeds[0]);
+    }
     found.extend(seeds.iter().cloned());
     let mut found: Vec<Expr> = found.iter().map(Expr::tidy).collect();
     found.sort_by_cached_key(|x| (cost(x), x.to_string()));
@@ -355,42 +396,60 @@ pub(crate) fn equal_forms(seeds: &[Expr]) -> Vec<Expr> {
     found
 }
 
-/// A Rust expression, as something that egglog can hold and give to rules.
+/// A standard form, as something that egglog can hold and give to rules.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct Form(Expr);
+struct Standard(Canon);
 
-impl BaseValue for Form {}
+impl BaseValue for Standard {}
 
 #[derive(Debug)]
-struct FormSort;
+struct StandardSort;
 
-impl BaseSort for FormSort {
-    type Base = Form;
+impl BaseSort for StandardSort {
+    type Base = Standard;
 
     fn name(&self) -> &str {
-        "Form"
+        "Standard"
     }
 
     fn reconstruct_termdag(&self, values: &BaseValues, x: Value, dag: &mut TermDag) -> TermId {
-        dag.lit(Literal::String(values.unwrap::<Form>(x).0.to_string()))
+        dag.lit(Literal::String(values.unwrap::<Standard>(x).0.to_expr().to_string()))
     }
 }
 
-/// What a rule written in Rust does with an expression and the class it is in.
+/// What a rule written in Rust does, and what it is given to do it with.
 #[derive(Clone, Copy)]
 enum Action {
+    /// A class and its value.
     ProvePositive,
+    /// A class and its value.
     Rewrite(Rewrite),
+    /// A sum, all but two of its parts, and the values of those two.
+    Add(Join),
+    /// As `Add`, for a product. What is joined is two of its parts, or one and what another
+    /// divides by.
+    Multiply(Join),
 }
 
 #[derive(Clone)]
 struct RustRule {
     name: &'static str,
     action: Action,
-    class: ArcSort,
-    form: ArcSort,
-    /// What it has been used on already. Different forms often have the same standard form.
-    done: Arc<Mutex<BTreeSet<Canon>>>,
+    takes: Vec<ArcSort>,
+    /// What it has worked out already, as the same values turn up in many places.
+    known: Arc<Mutex<HashMap<Vec<Canon>, Vec<Expr>>>>,
+}
+
+impl RustRule {
+    fn results(&self, values: Vec<Canon>, work_out: impl Fn(&[Canon]) -> Vec<Expr>) -> Vec<Expr> {
+        let mut known = self.known.lock().unwrap();
+        let found = known.entry(values).or_insert_with_key(|values| {
+            let mut found = work_out(values);
+            found.retain(is_searchable);
+            found
+        });
+        found.clone()
+    }
 }
 
 impl Primitive for RustRule {
@@ -399,26 +458,39 @@ impl Primitive for RustRule {
     }
 
     fn get_type_constraints(&self, span: &Span) -> Box<dyn TypeConstraint> {
-        let sorts = vec![self.class.clone(), self.form.clone(), UnitSort.to_arcsort()];
+        let sorts = self.takes.iter().cloned().chain([UnitSort.to_arcsort()]).collect();
         Box::new(SimpleTypeConstraint::new(self.name, sorts, span.clone()))
     }
 }
 
 impl WritePrim for RustRule {
     fn apply<'a, 'db>(&self, mut graph: WriteState<'a, 'db>, args: &[Value]) -> Option<Value> {
-        let (class, Form(x)) = (args[0], graph.value_to_base::<Form>(args[1]));
+        let class = args[0];
+        let value = |graph: &WriteState<'a, 'db>, i: usize| graph.value_to_base::<Standard>(args[i]).0;
         match self.action {
             Action::ProvePositive => {
-                if numeric::sign_within(&x, 128) == Some(1) {
+                if numeric::sign_within(&value(&graph, 1).to_expr(), 128) == Some(1) {
                     graph.add("Pos", (class,)).ok()?;
                 }
             }
             Action::Rewrite(rewrite) => {
-                let Ok(value) = canon_direct(&x) else { return Some(graph.base_to_value(())) };
-                if self.done.lock().unwrap().insert(value.clone()) {
-                    for y in rewrite(&value).iter().filter(|y| is_searchable(y)) {
-                        let y = insert(&mut graph, y).ok()?;
-                        graph.union(class, y).ok()?;
+                for x in self.results(vec![value(&graph, 1)], |x| rewrite(&x[0])) {
+                    let x = insert(&mut graph, &x).ok()?;
+                    graph.union(class, x).ok()?;
+                }
+            }
+            Action::Add(join) | Action::Multiply(join) => {
+                let (a, b) = (value(&graph, 2), value(&graph, 3));
+                let is_sum = matches!(self.action, Action::Add(_));
+                // Every two parts of a sum are matched both ways round.
+                if !is_sum || a <= b {
+                    for x in self.results(vec![a, b], |x| join(&x[0], &x[1])) {
+                        let x = insert(&mut graph, &x).ok()?;
+                        let mut parts = graph.value_to_container::<MultiSetContainer>(args[1])?.clone();
+                        parts.data = parts.data.iter().copied().chain([x]).collect();
+                        let parts = graph.container_to_value(parts);
+                        let whole = graph.add(if is_sum { "Add" } else { "Mul" }, (parts,)).ok()?;
+                        graph.union(class, whole).ok()?;
                     }
                 }
             }
@@ -476,63 +548,81 @@ fn spread_positive(graph: &mut FullState, nodes: &[Member]) -> Result<(), egglog
     Ok(())
 }
 
+/// The standard forms worked out so far.
+type Values = HashMap<Expr, Option<Canon>>;
+
 /// Gets the graph ready for the next step: fills in what the rules look up, and stops them
 /// from building on anything that only appears in long ways of writing `whole`. Returns how
 /// many nodes they can still use, and what the cheapest way costs.
-fn prepare(graph: &mut FullState, whole: &Expr, first: bool) -> Result<(usize, u64), egglog::Error> {
+fn prepare(graph: &mut FullState, whole: &Expr, first: bool, values: &mut Values) -> Result<(usize, u64), egglog::Error> {
     let root = insert(graph, whole)?;
     let nodes = read_nodes(graph)?;
     spread_positive(graph, &nodes)?;
     let cheapest = Cheapest::new(&nodes);
     let least = cheapest.costs[&root];
-    let (kept, culled) = worth_keeping(root, &nodes, &cheapest, least + SLACK);
-    for (_, node) in &culled {
+    // Everything that was there to begin with gets one try.
+    let limit = if first { u64::MAX } else { least + SLACK };
+    let (mut kept, mut culled) = worth_keeping(root, &nodes, &cheapest, limit);
+    // A plain number can't get any simpler. If e·e⁻¹ or 1² were kept then it could take the
+    // place of every 1, including those in what that gives.
+    culled.extend(kept.extract_if(.., |(class, node)| cheapest.numbers.contains_key(class) && !matches!(node, Node::Num(_))));
+    for (class, node) in &culled {
         // They are hidden rather than removed, or the rules would only find them again.
         match node {
             Node::Add(xs, _) => graph.subsume("Add", (*xs,))?,
             Node::Mul(xs, _) => graph.subsume("Mul", (*xs,))?,
+            Node::PowQ(x, q) if cheapest.numbers.contains_key(class) => {
+                let q = graph.base_to_value(EggQ::new(q.clone()));
+                graph.subsume("PowQ", (*x, q))?;
+            }
             _ => {}
         }
     }
-    for (_, node) in &kept {
+    for (class, node) in &kept {
         if let Node::Add(all, xs) | Node::Mul(all, xs) = node {
             for x in xs {
                 graph.add("Part", (*all, *x))?;
             }
         }
-    }
-    // The rules in Rust can be slow, so they are only used on what might end up in the
-    // answer, but everything that was there to begin with gets one try.
-    let size = kept.len();
-    let offered = kept.into_iter().chain(culled.into_iter().filter(|_| first));
-    for (class, node) in offered {
         let x = cheapest.write(node).tidy();
-        if !x.children().is_empty() && is_searchable(&x) {
-            let x = graph.base_to_value(Form(x));
-            graph.add("Written", (*class, x))?;
+        if is_searchable(&x)
+            && let Some(value) = values.entry(x).or_insert_with_key(|x| canon_direct(x).ok())
+        {
+            let value = graph.base_to_value(Standard(value.clone()));
+            graph.add("Value", (*class, value))?;
+            if first || std::ptr::eq(node, cheapest.nodes[class]) {
+                graph.add("Simplest", (*class, value))?;
+            }
         }
     }
-    Ok((size, least))
+    Ok((kept.len(), least))
 }
 
 fn search(seeds: &[Expr]) -> Result<Vec<Expr>, egglog::Error> {
     // Always a new graph: clones of an EGraph share internal state, so cloning a
     // prepared one gives errors when two searches run at once.
     let mut eg = EGraph::default();
-    add_base_sort(&mut eg, FormSort, span!())?;
+    add_base_sort(&mut eg, StandardSort, span!())?;
     eg.parse_and_run_program(None, LANGUAGE)?;
     let sort = |name| eg.get_sort_by_name(name).expect("declared above").clone();
-    let (class, form) = (sort("E"), sort("Form"));
-    let rules = search::RULES.map(|(name, rewrite)| (name, Action::Rewrite(rewrite)));
-    for (name, action) in rules.into_iter().chain([("prove-positive", Action::ProvePositive)]) {
-        eg.add_write_primitive(RustRule { name, action, class: class.clone(), form: form.clone(), done: Arc::default() }, None);
+    let (class, parts, value) = (sort("E"), sort("Es"), sort("Standard"));
+    let rewrites = search::REWRITES.iter().map(|(name, rewrite)| (*name, Action::Rewrite(*rewrite)));
+    let sums = search::SUMS.iter().map(|(name, join)| (*name, Action::Add(*join)));
+    let products = search::PRODUCTS.iter().map(|(name, join)| (*name, Action::Multiply(*join)));
+    for (name, action) in rewrites.chain(sums).chain(products).chain([("prove-positive", Action::ProvePositive)]) {
+        let takes = match action {
+            Action::Add(_) | Action::Multiply(_) => vec![class.clone(), parts.clone(), value.clone(), value.clone()],
+            _ => vec![class.clone(), value.clone()],
+        };
+        eg.add_write_primitive(RustRule { name, action, takes, known: Arc::default() }, None);
     }
     eg.parse_and_run_program(None, RULES)?;
     eg.update(|mut graph| insert_equal(&mut graph, seeds))?;
 
+    let mut values = Values::new();
     let (mut best, mut since_best) = (u64::MAX, 0);
     for step in 0..MAX_STEPS {
-        let (size, least) = eg.update(|mut graph| prepare(&mut graph, &seeds[0], step == 0))?;
+        let (size, least) = eg.update(|mut graph| prepare(&mut graph, &seeds[0], step == 0, &mut values))?;
         since_best = if least < best { 0 } else { since_best + 1 };
         best = best.min(least);
         if size > MAX_NODES || since_best >= PATIENCE || !eg.step_rules("forms")?.updated {

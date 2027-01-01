@@ -277,7 +277,7 @@ pub(crate) fn combine(x: &Canon, is_zero: IsZero) -> Option<Canon> {
 }
 
 /// Ways to write the arctangents in x, with any multiple of π, as one function.
-pub(crate) fn single_calls(x: &Canon) -> Vec<Expr> {
+fn single_calls(x: &Canon) -> Vec<Expr> {
     let (parts, d, rest) = split(x);
     if parts.is_empty() {
         return vec![];
@@ -307,4 +307,20 @@ pub(crate) fn single_calls(x: &Canon) -> Vec<Expr> {
         calls.push(Expr::call(Func::Acos, cos.to_expr()));
     }
     calls.into_iter().map(|c| Expr::Add(vec![c, rest.to_expr()]).tidy()).collect()
+}
+
+/// Whether x is a multiple of an arctangent or of π.
+fn is_angle(x: &Canon) -> bool {
+    let atom = |(a, e): (&Atom, &Q)| matches!(a, Atom::Atan(_) | Atom::Pi) && e.is_one();
+    x.only_term().is_some_and(|(m, _)| m.len() == 1 && m.iter().all(atom))
+}
+
+/// Ways to write a multiple of an arctangent as one function.
+pub(crate) fn rewrites(x: &Canon) -> Vec<Expr> {
+    if is_angle(x) { single_calls(x) } else { vec![] }
+}
+
+/// Ways to write the sum of two angles as one function.
+pub(crate) fn add(a: &Canon, b: &Canon) -> Vec<Expr> {
+    if is_angle(a) && is_angle(b) { single_calls(&a.add(b)) } else { vec![] }
 }

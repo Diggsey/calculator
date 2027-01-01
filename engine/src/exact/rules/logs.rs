@@ -4,10 +4,10 @@
 //! a^m − b^n is. The second form has one less layer of logarithms, so repeating the
 //! step settles logarithms nested to any depth.
 
-use super::{field, hyperbolic};
+use super::field;
 use crate::Error;
 use crate::exact::canon::{Atom, Canon, IsZero, Mono, single};
-use crate::exact::expr::{Expr, Func, Q, int};
+use crate::exact::expr::{Q, int};
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::{One, Signed};
@@ -35,33 +35,6 @@ pub(crate) fn cancels(x: &Canon, is_zero: IsZero) -> bool {
     [(false, false), (false, true), (true, false), (true, true)]
         .into_iter()
         .any(|(last, together)| groups(&x, last, together).values().all(|g| group_is_zero(g, is_zero).unwrap_or(false)))
-}
-
-/// A sum of whole multiples of logarithms, written as a single one.
-pub(crate) fn joined(x: &Canon) -> Option<Expr> {
-    (x.0.len() > 1).then(|| Some(Expr::call(Func::Ln, inside(x)?.to_expr())))?
-}
-
-/// Logarithms with a plain number added, as a multiple of a single logarithm:
-/// 2·ln(1 + e²) − 2 − 2·ln(2) is 2·ln(cosh(1)).
-pub(crate) fn gathered(x: &Canon) -> Vec<Expr> {
-    let is_log = |m: &Mono| m.len() == 1 && m.iter().all(|(a, e)| matches!(a, Atom::Ln(_)) && e.is_one());
-    if x.0.len() < 2 || !x.0.keys().any(is_log) || !x.0.keys().all(|m| m.is_empty() || is_log(m)) {
-        return vec![];
-    }
-    let k = x.content();
-    let x = x.scale(&(Q::one() / &k));
-    if x.0.values().any(|q| q.abs() > int(MAX_POWER as i64)) {
-        return vec![];
-    }
-    let Ok(inside) = x.exp().and_then(|y| y.cancel()) else { return vec![] };
-    let forms = [Some(inside.to_expr()), hyperbolic::rewrite(&inside)];
-    let mut logs: Vec<Expr> = forms.into_iter().flatten().map(|y| Expr::call(Func::Ln, y)).collect();
-    if inside.0.len() == 1 {
-        // ln(cos(1)²) is 2·ln(cos(1)).
-        logs.extend(inside.ln().map(|y| y.to_expr()));
-    }
-    logs.into_iter().map(|y| Expr::Mul(vec![Expr::Num(k.clone()), y]).tidy()).collect()
 }
 
 /// The fraction equal to a quotient of logarithms, when both are of powers of one number.

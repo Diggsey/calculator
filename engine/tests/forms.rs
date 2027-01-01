@@ -128,6 +128,15 @@ fn simpler_forms() {
         // These take rules from both Rust and egglog, more than once each.
         ("sqrt(e - cosh(1))", "√sinh(1)"),
         ("sin(1)^2 + sin(2)*sinh(1) - sin(2)", "sin(1)^2 + sin(2)·(sinh(1) - 1)"),
+        // Rules for part of a sum leave the rest of it alone.
+        ("1 + 2cos(2) + 2cos(4) + 2cos(6) + ln(2)", "ln(2) + sin(7)/sin(1)"),
+        ("sin(1)^2 + ln(2) - cos(1)^2 - 1/2", "ln(2) - 1/2 - cos(2)"),
+        ("sqrt(sin(1)^2 + ln(2) - cos(1)^2 - 1/2)", "√(ln(2) - 1/2 - cos(2))"),
+        ("(sin(5) + sin(1))/(cos(5) + cos(1)) + ln(2)", "ln(2) + tan(3)"),
+        ("ln(2) + cos(1) + 1/2 + e/2 - 1/(2e)", "1/2 + ln(2) + cos(1) + sinh(1)"),
+        ("atan(1/2) + atan(1/7) + asin(1/3)", "asin(1/3) + atan(9/13)"),
+        // Powers of 1 are never built on, or this would have no end of them.
+        ("((e/10)/sqrt(1)^2) - cos(sin(e))", "e/10 - cos(sin(e))"),
         // A common factor in part of a long sum.
         ("2 + sqrt(3) + cos(2)/2 - tan(1) - tan(1)cosh(1)", "2 + √3 + cos(2)/2 - tan(1)·(1 + cosh(1))"),
         ("pi/(pi + 1) + 1/(pi + 1)", "1"),

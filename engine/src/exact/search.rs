@@ -3,7 +3,7 @@
 use crate::exact::canon::{Canon, canon_direct};
 use crate::exact::egraph;
 use crate::exact::expr::{Expr, Q, int};
-use crate::exact::rules::{arctan, denest, hyperbolic, logs, trig, waves};
+use crate::exact::rules::{arctan, denest, hyperbolic, trig, waves};
 use crate::numeric;
 use num_traits::Zero;
 
@@ -20,16 +20,28 @@ pub(crate) fn is_searchable(x: &Expr) -> bool {
 
 /// Gives any number of other ways to write a value.
 pub(crate) type Rewrite = fn(&Canon) -> Vec<Expr>;
+/// Gives any number of ways to write the sum of two values, or the product or quotient.
+pub(crate) type Join = fn(&Canon, &Canon) -> Vec<Expr>;
 
 /// The rules that are written in Rust, by what `rules.egg` calls them.
-pub(crate) const RULES: [(&str, Rewrite); 7] = [
+pub(crate) const REWRITES: &[(&str, Rewrite)] = &[
     ("standard-form", standard_form),
     ("rewrite-trig", rewrite_trig),
-    ("rewrite-arctan", arctan::single_calls),
-    ("rewrite-waves", |x| waves::rewrites(x).into_iter().collect()),
-    ("rewrite-logs", |x| logs::joined(x).into_iter().chain(logs::gathered(x)).collect()),
-    ("rewrite-hyperbolic", |x| hyperbolic::rewrite(x).into_iter().collect()),
-    ("add-roots", |x| denest::add_roots(x).map(|x| x.to_expr()).into_iter().collect()),
+    ("rewrite-arctan", arctan::rewrites),
+    ("rewrite-waves", waves::rewrites),
+];
+pub(crate) const SUMS: &[(&str, Join)] = &[
+    ("add-exponentials", |a, b| hyperbolic::add(a, b).into_iter().collect()),
+    ("add-waves", |a, b| waves::add(a, b).into_iter().collect()),
+    ("extend-waves", waves::extend),
+    ("shift-waves", |a, b| waves::shift(a, b).into_iter().collect()),
+    ("add-arctans", arctan::add),
+    ("add-square-roots", |a, b| denest::add_roots(a, b).map(|x| x.to_expr()).into_iter().collect()),
+];
+pub(crate) const PRODUCTS: &[(&str, Join)] = &[
+    ("double-angles", |a, b| waves::double(a, b).into_iter().collect()),
+    ("divide-exponentials", |a, b| hyperbolic::divide(a, b).into_iter().collect()),
+    ("divide-waves", |a, b| waves::divide(a, b).into_iter().collect()),
 ];
 
 fn standard_form(value: &Canon) -> Vec<Expr> {
@@ -42,7 +54,9 @@ fn rewrite_trig(value: &Canon) -> Vec<Expr> {
     let mut out = vec![];
     for other in trig::alternatives(value) {
         out.push(other.to_expr());
-        out.extend(other.factored());
+        if trig::is_quick_to_factor(&other) {
+            out.extend(other.factored());
+        }
     }
     if let Some((top, bottoms)) = trig::single_fraction(value) {
         let mut tops = vec![top.to_expr()];

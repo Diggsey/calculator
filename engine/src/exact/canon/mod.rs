@@ -27,7 +27,7 @@ pub(crate) type Res<T> = Result<T, Error>;
 /// Something that can't be broken down further. `Int` holds a prime (or a factor too
 /// large to split) under a fractional exponent, or one too large to multiply out; `Sum`
 /// always holds a positive sum.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum Atom {
     Int(BigInt),
     Pi,
@@ -45,7 +45,7 @@ pub(crate) enum Atom {
 pub(crate) type Mono = BTreeMap<Atom, Q>;
 
 /// A sum of coefficient × product. Empty means exactly zero.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub(crate) struct Canon(pub BTreeMap<Mono, Q>);
 
 const MAX_TERMS: usize = 400;
@@ -110,6 +110,11 @@ impl Canon {
             1 => self.0.get(&Mono::new()).cloned(),
             _ => None,
         }
+    }
+
+    /// The term that this is, if it is only one.
+    pub(crate) fn only_term(&self) -> Option<(&Mono, &Q)> {
+        self.0.iter().next().filter(|_| self.0.len() == 1)
     }
 
     /// Every factor of every term, with its power.

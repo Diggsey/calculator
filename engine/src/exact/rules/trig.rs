@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Limits on the work done for one expression.
 const MAX_DEGREE: i64 = 24;
 const MAX_MULTIPLE: i64 = 24;
-/// Factoring polynomials in a sine of a higher degree than this is slow.
+/// Factoring polynomials in sines and cosines of a higher degree than this is slow.
 const MAX_SINE_DEGREE: i64 = 8;
 
 pub(crate) fn is_wave(a: &Atom) -> bool {
@@ -193,15 +193,21 @@ pub(crate) fn alternatives(x: &Canon) -> Vec<Canon> {
         return vec![];
     }
     let mut out = standard_forms(x);
-    // These read well but hide the angles that proofs need to compare, so they are only
+    // This can read well but hides the angles that proofs need to compare, so it is only
     // ever offered for display.
-    out.extend([common_angle(x, true), sum_to_product(x)].into_iter().flatten().filter(|y| y != x));
+    out.extend(common_angle(x, true).ok().filter(|y| y != x));
     out
 }
 
 /// x with every angle a multiple of a shared one.
 pub(crate) fn with_common_angle(x: &Canon) -> Option<Canon> {
     x.atoms().any(|(a, _)| is_wave(a)).then(|| common_angle(x, false).ok())?
+}
+
+/// Whether x is of a low enough degree as a polynomial in sines and cosines.
+pub(crate) fn is_quick_to_factor(x: &Canon) -> bool {
+    let degree = |m: &Mono| m.iter().filter(|(a, _)| is_wave(a)).map(|(_, e)| e.abs()).sum::<Q>();
+    x.0.keys().all(|m| degree(m) <= int(MAX_SINE_DEGREE))
 }
 
 /// Ways to write x as a polynomial in one sine, each with that sine. Its place is taken by
@@ -212,8 +218,7 @@ pub(crate) fn in_one_sine(x: &Canon) -> Vec<(Canon, Canon)> {
         _ => None,
     });
     let angles: BTreeSet<Canon> = squared.collect();
-    let degree = |m: &Mono| m.iter().filter(|(a, _)| is_wave(a)).map(|(_, e)| e.abs()).sum::<Q>();
-    if x.0.keys().any(|m| degree(m) > int(MAX_SINE_DEGREE)) {
+    if !is_quick_to_factor(x) {
         return vec![];
     }
     let plain = |a: Atom, e: Q| Canon::term(Q::one(), single(a, e));
@@ -279,7 +284,7 @@ fn standard_forms(x: &Canon) -> Vec<Canon> {
 }
 
 /// cos a + cos b = 2·cos((a + b)/2)·cos((a − b)/2), and the like for a difference.
-fn sum_to_product(x: &Canon) -> Res<Canon> {
+pub(crate) fn sum_to_product(x: &Canon) -> Res<Canon> {
     let waves: Option<Vec<(Canon, Q)>> =
         x.0.iter()
             .map(|(m, q)| {

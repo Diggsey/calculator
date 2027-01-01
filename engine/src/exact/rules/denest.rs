@@ -179,34 +179,29 @@ pub(crate) fn join_roots(x: &Canon) -> Res<Canon> {
     Ok(out)
 }
 
-/// Adds two square roots of sums where that leaves only one, for display:
+/// Adds two square roots of sums where that leaves only one:
 /// √(11 + 2√29) + √(11 − 2√29) = √(22 + 2√5).
-pub(crate) fn add_roots(x: &Canon) -> Option<Canon> {
-    let half = |m: &Mono| {
-        let (a, _) = m.iter().find(|(a, e)| matches!(a, Atom::Sum(_)) && **e == ratio(1, 2))?;
-        let Atom::Sum(s) = a else { return None };
-        Some((s.clone(), merge(m, &single(a.clone(), ratio(1, 2)), -1)))
+pub(crate) fn add_roots(x: &Canon, y: &Canon) -> Option<Canon> {
+    let half = |x: &Canon| {
+        let (m, q) = x.only_term()?;
+        let (atom, sum) = m.iter().find_map(|(a, e)| match a {
+            Atom::Sum(s) if *e == ratio(1, 2) => Some((a, s)),
+            _ => None,
+        })?;
+        Some((sum.clone(), merge(m, &single(atom.clone(), ratio(1, 2)), -1), q.clone()))
     };
-    let terms: Vec<_> = x.0.iter().filter_map(|(m, q)| Some((m, q, half(m)?))).collect();
-    for (i, (m, q, (a, c))) in terms.iter().enumerate() {
-        for (n, r, (b, d)) in &terms[..i] {
-            if c != d || q.abs() != r.abs() {
-                continue;
-            }
-            // (√a ± √b)² = a + b ± 2√(ab)
-            let sign = int(if q == r { 2 } else { -2 });
-            let Some(product) = a.mul(b).and_then(|y| y.cancel()?.pow(&ratio(1, 2))).ok() else { continue };
-            if depth(&product) > 1 || product.0.keys().any(|m| sum_roots(m) > 0) {
-                continue;
-            }
-            let square = a.add(b).add(&product.scale(&sign));
-            let positive = q == r || a.sub(b).sign().ok()? > 0;
-            let whole = square.pow(&ratio(1, 2)).ok()?.mul(&Canon([(c.clone(), Q::one())].into())).ok()?;
-            let mut rest = x.clone();
-            rest.0.remove(*m);
-            rest.0.remove(*n);
-            return Some(rest.add(&whole.scale(&(*q * int(if positive { 1 } else { -1 })))));
-        }
+    let ((a, c, q), (b, d, r)) = (half(x)?, half(y)?);
+    if c != d || q.abs() != r.abs() {
+        return None;
     }
-    None
+    // (√a ± √b)² = a + b ± 2√(ab)
+    let sign = int(if q == r { 2 } else { -2 });
+    let product = a.mul(&b).and_then(|y| y.cancel()?.pow(&ratio(1, 2))).ok()?;
+    if depth(&product) > 1 || product.0.keys().any(|m| sum_roots(m) > 0) {
+        return None;
+    }
+    let square = a.add(&b).add(&product.scale(&sign));
+    let positive = q == r || a.sub(&b).sign().ok()? > 0;
+    let whole = square.pow(&ratio(1, 2)).ok()?.mul(&Canon::term(Q::one(), c)).ok()?;
+    Some(whole.scale(&(q * int(if positive { 1 } else { -1 }))))
 }

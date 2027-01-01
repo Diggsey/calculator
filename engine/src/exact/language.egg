@@ -33,8 +33,10 @@
 (relation Pos (E))
 ; Each part of a sum or product.
 (relation Part (Es E))
-; Something written out as a Rust expression. There is one for each node, which has all of
-; its parts written in the cheapest way.
-(relation Written (E Form))
+; The value of something, in standard form. Ways of writing it that egglog doesn't know to
+; be equal can have different ones.
+(relation Value (E Standard))
+; The value of the cheapest way of writing something, for rules that are slow.
+(relation Simplest (E Standard))
 
 (ruleset forms)

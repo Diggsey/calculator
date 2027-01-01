@@ -31,48 +31,35 @@ fn pair(a: (&Mono, &Q), b: (&Mono, &Q)) -> Option<(Mono, Expr)> {
     Some((middle, Expr::Mul(vec![Expr::Num(k), Expr::call(f, angle.to_expr())])))
 }
 
-/// A product, with the sums inside it rewritten too.
-fn product(m: &Mono) -> Expr {
-    let (mut plain, mut out) = (m.clone(), vec![]);
-    for (atom, e) in m {
-        if let Atom::Sum(s) = atom
-            && let [a, b] = s.0.iter().collect::<Vec<_>>()[..]
-            && let Some((middle, call)) = pair(a, b)
-        {
-            plain.remove(atom);
-            plain = merge(&plain, &middle.into_iter().map(|(a, k)| (a, k * e)).collect(), 1);
-            out.push(call.powq(e.clone()));
-        }
-    }
-    out.push(Canon([(plain, Q::one())].into()).to_expr());
-    Expr::Mul(out)
+/// The sum of two terms as a multiple of one hyperbolic function.
+pub(crate) fn add(a: &Canon, b: &Canon) -> Option<Expr> {
+    let (middle, call) = pair(a.only_term()?, b.only_term()?)?;
+    Some(Expr::Mul(vec![call, Canon::term(Q::one(), middle).to_expr()]).tidy())
 }
 
-pub(crate) fn rewrite(x: &Canon) -> Option<Expr> {
-    let mut left: Vec<(&Mono, &Q)> = x.0.iter().collect();
-    let mut out = vec![];
-    while let Some(a) = left.pop() {
-        let found = left.iter().enumerate().find_map(|(i, b)| {
-            let (middle, call) = pair(a, *b)?;
-            // In longer sums, only e^x ± e^−x is an improvement.
-            let balanced = !middle.keys().any(|a| matches!(a, Atom::Exp(_)));
-            (balanced || x.0.len() == 2).then_some((i, middle, call))
-        });
-        out.push(match found {
-            Some((i, middle, call)) => {
-                left.remove(i);
-                Expr::Mul(vec![call, product(&middle)])
-            }
-            None => Expr::Mul(vec![Expr::Num(a.1.clone()), product(a.0)]),
-        });
+/// One sum of two terms over another, as a multiple of a tanh.
+pub(crate) fn divide(a: &Canon, b: &Canon) -> Option<Expr> {
+    let two_terms = |x: &Canon| {
+        let mut terms = x.0.iter();
+        pair(terms.next()?, terms.next().filter(|_| x.0.len() == 2)?)
+    };
+    let ((top, sinh), (bottom, cosh)) = (two_terms(a)?, two_terms(b)?);
+    let parts = |x: Expr| match x {
+        Expr::Mul(xs) => match &xs[..] {
+            [Expr::Num(k), Expr::Call(f, angle)] => Some((k.clone(), *f, (**angle).clone())),
+            _ => None,
+        },
+        _ => None,
+    };
+    let ((j, f, u), (k, g, v)) = (parts(sinh)?, parts(cosh)?);
+    if u != v {
+        return None;
     }
-    let out = Expr::Add(out).tidy();
-    let mut parts = vec![&out];
-    while let Some(p) = parts.pop() {
-        if matches!(p, Expr::Call(Func::Sinh | Func::Cosh, _)) {
-            return Some(out);
-        }
-        parts.extend(p.children());
-    }
-    None
+    let tanh = Expr::call(Func::Tanh, u);
+    let call = match (f, g) {
+        (Func::Sinh, Func::Cosh) => tanh,
+        (Func::Cosh, Func::Sinh) => tanh.powq(int(-1)),
+        _ => return None,
+    };
+    Some(Expr::Mul(vec![Canon::term(j / k, merge(&top, &bottom, -1)).to_expr(), call]).tidy())
 }

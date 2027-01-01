@@ -1,12 +1,31 @@
 ; These work out what to add in Rust. All but the first are listed in search.rs.
-(rule ((Written e x)) ((prove-positive e x)) :ruleset forms)
-(rule ((Written e x)) ((standard-form e x)) :ruleset forms)
-(rule ((Written e x)) ((rewrite-trig e x)) :ruleset forms)
-(rule ((Written e x)) ((rewrite-arctan e x)) :ruleset forms)
-(rule ((Written e x)) ((rewrite-waves e x)) :ruleset forms)
-(rule ((Written e x)) ((rewrite-logs e x)) :ruleset forms)
-(rule ((Written e x)) ((rewrite-hyperbolic e x)) :ruleset forms)
-(rule ((Written e x)) ((add-roots e x)) :ruleset forms)
+(rule ((Value e x)) ((prove-positive e x)) :ruleset forms)
+(rule ((Value e x)) ((standard-form e x)) :ruleset forms)
+(rule ((Simplest e x)) ((rewrite-trig e x)) :ruleset forms)
+(rule ((Value e x)) ((rewrite-arctan e x)) :ruleset forms)
+(rule ((Value e x)) ((rewrite-waves e x)) :ruleset forms)
+
+; These add up two parts of a sum, given their values. The rest of the sum is s.
+(rule ((= e (Add m)) (Part m x) (Value x p) (= r (multiset-remove m x)) (Part m y) (Value y q) (= s (multiset-remove r y)))
+      ((add-exponentials e s p q)) :ruleset forms)
+(rule ((= e (Add m)) (Part m x) (Value x p) (= r (multiset-remove m x)) (Part m y) (Value y q) (= s (multiset-remove r y)))
+      ((add-waves e s p q)) :ruleset forms)
+(rule ((= e (Add m)) (Part m x) (Value x p) (= r (multiset-remove m x)) (Part m y) (Value y q) (= s (multiset-remove r y)))
+      ((extend-waves e s p q)) :ruleset forms)
+(rule ((= e (Add m)) (Part m x) (Value x p) (= r (multiset-remove m x)) (Part m y) (Value y q) (= s (multiset-remove r y)))
+      ((shift-waves e s p q)) :ruleset forms)
+(rule ((= e (Add m)) (Part m x) (Value x p) (= r (multiset-remove m x)) (Part m y) (Value y q) (= s (multiset-remove r y)))
+      ((add-arctans e s p q)) :ruleset forms)
+(rule ((= e (Add m)) (Part m x) (Value x p) (= r (multiset-remove m x)) (Part m y) (Value y q) (= s (multiset-remove r y)))
+      ((add-square-roots e s p q)) :ruleset forms)
+; The same for the product of two parts.
+(rule ((= e (Mul m)) (Part m x) (Value x p) (= r (multiset-remove m x)) (Part m y) (Value y q) (= s (multiset-remove r y)))
+      ((double-angles e s p q)) :ruleset forms)
+; And these divide one part of a product by another.
+(rule ((= e (Mul m)) (Part m x) (Value x p) (= r (multiset-remove m x)) (Part m y) (= y (PowQ z n)) (= n (bigrat (bigint -1) (bigint 1))) (Value z q) (= s (multiset-remove r y)))
+      ((divide-exponentials e s p q)) :ruleset forms)
+(rule ((= e (Mul m)) (Part m x) (Value x p) (= r (multiset-remove m x)) (Part m y) (= y (PowQ z n)) (= n (bigrat (bigint -1) (bigint 1))) (Value z q) (= s (multiset-remove r y)))
+      ((divide-waves e s p q)) :ruleset forms)
 
 ; A part that is a sum within a sum, or a product within a product.
 (rule ((= e (Add m)) (Part m x) (= x (Add k)) (= r (multiset-remove m x)))
@@ -62,6 +81,20 @@
       ((union e (Add (multiset-insert s (Ln (Mul (multiset-of a b))))))) :ruleset forms)
 (rule ((= e (Mul m)) (Part m x) (= x (Num q)) (= r (multiset-remove m x)) (Part m y) (= y (Ln a)) (= s (multiset-remove r y)) (Pos a))
       ((union e (Mul (multiset-insert s (Ln (PowQ a q)))))) :ruleset forms)
+(rule ((= e (Ln x)) (= x (PowQ a q)) (Pos a))
+      ((union e (Mul (multiset-of (Num q) (Ln a))))) :ruleset forms)
+; A number is the logarithm of a power of e.
+(rule ((= e (Add m)) (Part m x) (= x (Num n)) (= r (multiset-remove m x)) (Part m y) (= y (Ln a)) (= s (multiset-remove r y)) (Pos a)
+       (<= n (bigrat (bigint 40) (bigint 1))) (>= n (bigrat (bigint -40) (bigint 1))))
+      ((union e (Add (multiset-insert s (Ln (Mul (multiset-of (PowQ (Euler) n) a))))))) :ruleset forms)
+; A power of a product, one part at a time.
+(rule ((= e (PowQ x q)) (= x (Mul k)) (Part k y) (= r (multiset-remove k y)) (> (multiset-length r) 0) (Pos y))
+      ((union e (Mul (multiset-of (PowQ y q) (PowQ (Mul r) q))))) :ruleset forms)
+(rule ((= e (PowQ x q)) (= q (bigrat (bigint -1) (bigint 1))) (= x (Mul k)) (Part k y) (= r (multiset-remove k y)) (> (multiset-length r) 0))
+      ((union e (Mul (multiset-of (PowQ y q) (PowQ (Mul r) q))))) :ruleset forms)
+; Nothing is ever divided by zero, so this is true even of what isn't known to be positive.
+(rule ((= e (Mul m)) (Part m x) (= r (multiset-remove m x)) (Part m y) (= y (PowQ x q)) (= q (bigrat (bigint -1) (bigint 1))) (= s (multiset-remove r y)))
+      ((union e (Mul (multiset-insert s (Num (bigrat (bigint 1) (bigint 1))))))) :ruleset forms)
 ; Small whole powers of numbers, so that 2·ln(3) can become ln(9). `pow` is matched
 ; rather than called in the action, where failing on a fractional q would be fatal.
 (rule ((= e (PowQ (Num a) q))

@@ -9,14 +9,11 @@
 
 use super::complex::Complex;
 use super::{algebraic, arctan, trig};
-use crate::exact::canon::{Atom, Canon, Res, merge, single};
+use crate::exact::canon::{Atom, Canon, Mono, Res, merge, single};
 use crate::exact::expr::{Expr, Func, Q, int, ratio};
 use crate::numeric;
 use num_traits::{One, Signed, Zero};
 use std::cmp::Ordering;
-
-/// The most waves in a sum that is written as a quotient.
-const MAX_WAVES: usize = 24;
 
 fn tidy(x: Canon) -> Res<Canon> {
     algebraic::resolve(x.cancel()?)
@@ -181,75 +178,95 @@ fn shifted(x: &Canon) -> Option<Expr> {
     Some(wave.mul(&size(c)?.scale(&int(2))).ok()?.to_expr())
 }
 
-/// Equal waves with evenly spaced angles add up to a quotient:
-/// Σ cos(a + jd) = sin(nd/2)·cos(a + (n − 1)d/2)/sin(d/2), for j from 0 to n − 1.
-fn evenly_spaced(x: &Canon) -> Vec<Expr> {
-    let Some(sum) = trig::product_to_sum(x).ok().and_then(|y| terms(&y)) else { return vec![] };
-    if sum.len() < 2 || sum.len() > MAX_WAVES {
-        return vec![];
-    }
-    let still = |t: &&(Q, Canon, Canon)| t.1.0.is_empty() && t.0.is_zero();
-    let constant = sum.iter().find(still).map(|t| t.2.clone());
-    let moving: Vec<_> = sum.iter().filter(|t| !still(t)).cloned().collect();
-    // Each cosine is also half that at its angle and half at minus its angle. A number
-    // among them is the cosine of zero.
-    let mirrored = moving.iter().flat_map(|(r, a, c)| {
-        let half = c.scale(&ratio(1, 2));
-        [(r.clone(), a.clone(), half.clone()), (-r, a.neg(), half)]
-    });
-    let mirrored = mirrored.chain(constant.clone().map(|c| (Q::zero(), Canon::default(), c))).collect();
-    let mut out = vec![];
-    out.extend(quotient(mirrored));
-    if constant.is_none() {
-        out.extend(quotient(moving));
-    }
-    out.into_iter().flatten().collect()
-}
-
-fn quotient(mut waves: Vec<(Q, Canon, Canon)>) -> Option<Vec<Expr>> {
-    let minus = |x: &Canon| x.neg();
-    let mut known = true;
-    waves.sort_by(|a, b| {
-        compare(&a.1, &b.1).unwrap_or_else(|| {
-            known = false;
-            Ordering::Equal
-        })
-    });
-    if !known || waves.len() < 3 {
-        return None;
-    }
-    // −cos(a) is cos(a + π).
-    let size = waves[0].2.clone();
-    for (r, _, c) in &mut waves {
-        if *c == minus(&size) {
-            *r += int(1);
-        } else if *c != size {
-            return None;
-        }
-    }
-    let turns = |r: Q| &r - (&r / int(2)).floor() * int(2);
-    let steps: Vec<(Q, Canon)> = waves.windows(2).map(|w| (turns(&w[1].0 - &w[0].0), w[1].1.add(&minus(&w[0].1)))).collect();
-    if steps[0].1.0.is_empty() || steps.iter().any(|s| *s != steps[0]) {
-        return None;
-    }
-    let n = waves.len() as i64;
-    let step = steps[0].1.add(&Canon::num_pi(steps[0].0.clone())).scale(&ratio(1, 2));
-    let first = waves[0].1.add(&Canon::num_pi(waves[0].0.clone()));
-    let middle = first.add(&step.scale(&int(n - 1)));
-    let top = step.scale(&int(n)).sin().ok()?.mul(&middle.cos().ok()?).ok()?.mul(&size).ok()?;
-    let under = step.sin().ok()?.pow(&int(-1)).ok()?;
-    let tops = [Some(top.clone()), trig::product_to_sum(&top).ok()];
-    Some(tops.into_iter().flatten().filter_map(|t| Some(t.mul(&under).ok()?.to_expr())).collect())
-}
-
-/// Ways to write x with fewer sines and cosines.
+/// x as a multiple of a tangent, if that is what it is.
 pub(crate) fn rewrites(x: &Canon) -> Vec<Expr> {
-    if !x.atoms().any(|(a, _)| trig::is_wave(a) || matches!(a, Atom::Sum(_))) {
-        return vec![];
+    tangent(x).into_iter().collect()
+}
+
+/// Two waves multiplied together, where that doubles an angle:
+///
+///   sin(u)·cos(u) = sin(2u)/2,   and   cos(u)·cos(2u) = sin(4u)/(4·sin(u))
+pub(crate) fn double(a: &Canon, b: &Canon) -> Option<Expr> {
+    let wave = |x: &Canon| {
+        let (m, q) = x.only_term()?;
+        let (atom, e) = m.iter().next().filter(|_| m.len() == 1 && q.is_one())?;
+        e.is_one().then(|| atom.clone())
+    };
+    let half_sine = |u: &Canon| Some(u.scale(&int(2)).sin().ok()?.scale(&ratio(1, 2)));
+    let product = match (wave(a)?, wave(b)?) {
+        (Atom::Sin(u), Atom::Cos(v)) if u == v => half_sine(&u)?,
+        (Atom::Cos(u), Atom::Cos(v)) if v == u.scale(&int(2)) => {
+            half_sine(&v)?.scale(&ratio(1, 2)).mul(&u.sin().ok()?.pow(&int(-1)).ok()?).ok()?
+        }
+        _ => return None,
+    };
+    Some(product.to_expr())
+}
+
+/// One sum of waves over another, as a multiple of a tangent.
+pub(crate) fn divide(a: &Canon, b: &Canon) -> Option<Expr> {
+    if a.0.len() < 2 && b.0.len() < 2 {
+        return None;
     }
-    let mut out: Vec<Expr> = tangent(x).into_iter().chain(shifted(x)).collect();
-    if x.atoms().any(|(a, _)| trig::is_wave(a)) {
-        out.extend(evenly_spaced(x));
+    tangent(&a.mul(&b.pow(&int(-1)).ok()?).ok()?)
+}
+
+/// The waves in a term, and everything else in it.
+fn split(x: &Canon) -> Option<(Mono, Canon)> {
+    let (m, q) = x.only_term()?;
+    let (waves, rest): (Mono, Mono) = m.clone().into_iter().partition(|(a, _)| trig::is_wave(a));
+    Some((waves, Canon::term(q.clone(), rest)))
+}
+
+/// The sum of two waves of the same size, as a product.
+pub(crate) fn add(a: &Canon, b: &Canon) -> Option<Expr> {
+    let ((v, size), (w, other)) = (split(a)?, split(b)?);
+    let single = |m: &Mono| m.len() == 1 && m.values().all(|e| e.is_one());
+    if !single(&v) || !single(&w) {
+        return None;
     }
-    out
+    let sign = [1, -1].into_iter().find(|s| other == size.scale(&int(*s)))?;
+    let sum = Canon::term(Q::one(), v).add(&Canon::term(int(sign), w));
+    Some(Expr::Mul(vec![size.to_expr(), trig::sum_to_product(&sum).ok()?.to_expr()]).tidy())
+}
+
+/// Two waves of the same angle as one, moved round by a fraction of π.
+pub(crate) fn shift(a: &Canon, b: &Canon) -> Option<Expr> {
+    let single = |x: &Canon| split(x).is_some_and(|(waves, _)| waves.len() == 1);
+    (single(a) && single(b)).then(|| shifted(&a.add(b)))?
+}
+
+/// Adds one more to a sum of equal waves with evenly spaced angles, which is a quotient:
+///
+///   sin(t)·cos(m)/sin(d) + cos(m + t + d) = sin(t + d)·cos(m + d)/sin(d)
+///
+/// It starts from a number and a wave, or the product that two waves come to. There's no need
+/// to know which wave is next: any other leaves more than two behind once it is multiplied
+/// by sin(d).
+pub(crate) fn extend(a: &Canon, b: &Canon) -> Vec<Expr> {
+    let both = [(a, b), (b, a)];
+    both.into_iter().flat_map(|(a, b)| extend_by(a, b).unwrap_or_default()).collect()
+}
+
+fn extend_by(sum: &Canon, next: &Canon) -> Option<Vec<Expr>> {
+    let ((waves, size), (wave, other)) = (split(sum)?, split(next)?);
+    if wave.len() > 1 || wave.values().any(|e| !e.is_one()) {
+        return None;
+    }
+    let times = other.mul(&size.pow(&int(-1)).ok()?).ok()?.as_num()?;
+    let angles = |m: &Mono| m.keys().filter_map(trig::as_cosine).collect::<Vec<_>>();
+    let steps: Vec<Canon> = match waves.iter().find(|(_, e)| **e == int(-1)) {
+        Some((below, _)) => vec![Canon::atom(below.clone())],
+        None if waves.is_empty() => angles(&wave).iter().filter_map(|u| u.scale(&ratio(1, 2)).sin().ok()).collect(),
+        None if waves.len() == 2 => angles(&waves).iter().filter_map(|u| u.sin().ok()).collect(),
+        None => return None,
+    };
+    let (sum, next) = (Canon::term(Q::one(), waves), Canon::term(times, wave));
+    let extended = |step: &Canon| {
+        let top = trig::product_to_sum(&sum.add(&next).mul(step).ok()?.cancel().ok()?).ok()?;
+        let top = if top.0.len() == 1 { top } else { trig::sum_to_product(&top).ok().filter(|x| x.0.len() == 1)? };
+        let under = step.pow(&int(-1)).ok()?;
+        Some(Expr::Mul(vec![size.to_expr(), top.mul(&under).ok()?.to_expr()]).tidy())
+    };
+    Some(steps.iter().filter_map(extended).collect())
 }
