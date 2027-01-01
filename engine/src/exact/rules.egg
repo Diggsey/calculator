@@ -1,5 +1,4 @@
-; These work out what to add in Rust. All but the first are listed in search.rs.
-(rule ((Value e x)) ((prove-positive e x)) :ruleset forms)
+; These work out what to add in Rust, and are listed in search.rs.
 (rule ((Value e x)) ((standard-form e x)) :ruleset forms)
 (rule ((Simplest e x)) ((rewrite-trig e x)) :ruleset forms)
 (rule ((Value e x)) ((rewrite-arctan e x)) :ruleset forms)

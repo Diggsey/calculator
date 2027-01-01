@@ -29,7 +29,7 @@
 (sort Joined (UnstableFn (Es) E))
 
 ; These are kept up to date from Rust, between steps.
-; Strictly positive, starting from what interval arithmetic proved.
+; Strictly positive, because of what it is made from or by calculating it.
 (relation Pos (E))
 ; Each part of a sum or product.
 (relation Part (Es E))

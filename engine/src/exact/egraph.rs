@@ -421,8 +421,6 @@ impl BaseSort for StandardSort {
 #[derive(Clone, Copy)]
 enum Action {
     /// A class and its value.
-    ProvePositive,
-    /// A class and its value.
     Rewrite(Rewrite),
     /// A sum, all but two of its parts, and the values of those two.
     Add(Join),
@@ -468,11 +466,6 @@ impl WritePrim for RustRule {
         let class = args[0];
         let value = |graph: &WriteState<'a, 'db>, i: usize| graph.value_to_base::<Standard>(args[i]).0;
         match self.action {
-            Action::ProvePositive => {
-                if numeric::sign_within(&value(&graph, 1).to_expr(), 128) == Some(1) {
-                    graph.add("Pos", (class,)).ok()?;
-                }
-            }
             Action::Rewrite(rewrite) => {
                 for x in self.results(vec![value(&graph, 1)], |x| rewrite(&x[0])) {
                     let x = insert(&mut graph, &x).ok()?;
@@ -522,12 +515,47 @@ fn worth_keeping<'a>(root: Value, nodes: &'a [Member], cheapest: &Cheapest, limi
     nodes.iter().partition(|(class, node)| total(class, node).is_some_and(|x| x <= limit))
 }
 
-/// Adds to the graph everything that is positive because of what it is made from.
-fn spread_positive(graph: &mut FullState, nodes: &[Member]) -> Result<(), egglog::Error> {
-    let mut known = HashSet::new();
+/// Adds to the graph which classes are positive, either because of what they are made from
+/// or by calculating them. That is only tried once for each class, and only for those that
+/// have a node in `kept`. The ones it didn't work for are added to `unproved`.
+fn find_positive(
+    graph: &mut FullState,
+    nodes: &[Member],
+    kept: &[&Member],
+    cheapest: &Cheapest,
+    unproved: &mut HashSet<Value>,
+) -> Result<(), egglog::Error> {
+    let mut before = HashSet::new();
     graph.constructor_enodes("Pos", |row| {
-        known.insert(row.children[0]);
+        before.insert(row.children[0]);
     })?;
+    let mut known = before.clone();
+    spread_positive(&mut known, nodes);
+    // The cheapest first, as they might be parts of the others.
+    let mut classes: Vec<Value> = kept.iter().map(|(class, _)| *class).collect();
+    classes.sort_by_key(|x| (cheapest.costs[x], *x));
+    for class in classes {
+        if known.contains(&class) || unproved.contains(&class) {
+            continue;
+        }
+        let x = cheapest.write(cheapest.nodes[&class]);
+        if is_searchable(&x) && numeric::sign_within(&x, 128) == Some(1) {
+            known.insert(class);
+            spread_positive(&mut known, nodes);
+        } else {
+            unproved.insert(class);
+        }
+    }
+    let mut found: Vec<Value> = known.difference(&before).copied().collect();
+    found.sort();
+    for class in found {
+        graph.add("Pos", (class,))?;
+    }
+    Ok(())
+}
+
+/// Adds everything that is positive because of what it is made from.
+fn spread_positive(known: &mut HashSet<Value>, nodes: &[Member]) {
     let mut changed = true;
     while changed {
         changed = false;
@@ -539,25 +567,25 @@ fn spread_positive(graph: &mut FullState, nodes: &[Member]) -> Result<(), egglog
                 Node::PowQ(a, _) | Node::Pow(a, _) => known.contains(a),
                 Node::Call(..) => false,
             };
-            if positive && known.insert(*class) {
-                graph.add("Pos", (*class,))?;
-                changed = true;
-            }
+            changed |= positive && known.insert(*class);
         }
     }
-    Ok(())
 }
 
-/// The standard forms worked out so far.
-type Values = HashMap<Expr, Option<Canon>>;
+/// What has been worked out so far, to save doing it again at every step.
+#[derive(Default)]
+struct Progress {
+    values: HashMap<Expr, Option<Canon>>,
+    /// Classes that couldn't be shown to be positive.
+    unproved: HashSet<Value>,
+}
 
 /// Gets the graph ready for the next step: fills in what the rules look up, and stops them
 /// from building on anything that only appears in long ways of writing `whole`. Returns how
 /// many nodes they can still use, and what the cheapest way costs.
-fn prepare(graph: &mut FullState, whole: &Expr, first: bool, values: &mut Values) -> Result<(usize, u64), egglog::Error> {
+fn prepare(graph: &mut FullState, whole: &Expr, first: bool, done: &mut Progress) -> Result<(usize, u64), egglog::Error> {
     let root = insert(graph, whole)?;
     let nodes = read_nodes(graph)?;
-    spread_positive(graph, &nodes)?;
     let cheapest = Cheapest::new(&nodes);
     let least = cheapest.costs[&root];
     // Everything that was there to begin with gets one try.
@@ -578,6 +606,7 @@ fn prepare(graph: &mut FullState, whole: &Expr, first: bool, values: &mut Values
             _ => {}
         }
     }
+    find_positive(graph, &nodes, &kept, &cheapest, &mut done.unproved)?;
     for (class, node) in &kept {
         if let Node::Add(all, xs) | Node::Mul(all, xs) = node {
             for x in xs {
@@ -586,7 +615,7 @@ fn prepare(graph: &mut FullState, whole: &Expr, first: bool, values: &mut Values
         }
         let x = cheapest.write(node).tidy();
         if is_searchable(&x)
-            && let Some(value) = values.entry(x).or_insert_with_key(|x| canon_direct(x).ok())
+            && let Some(value) = done.values.entry(x).or_insert_with_key(|x| canon_direct(x).ok())
         {
             let value = graph.base_to_value(Standard(value.clone()));
             graph.add("Value", (*class, value))?;
@@ -609,20 +638,20 @@ fn search(seeds: &[Expr]) -> Result<Vec<Expr>, egglog::Error> {
     let rewrites = search::REWRITES.iter().map(|(name, rewrite)| (*name, Action::Rewrite(*rewrite)));
     let sums = search::SUMS.iter().map(|(name, join)| (*name, Action::Add(*join)));
     let products = search::PRODUCTS.iter().map(|(name, join)| (*name, Action::Multiply(*join)));
-    for (name, action) in rewrites.chain(sums).chain(products).chain([("prove-positive", Action::ProvePositive)]) {
+    for (name, action) in rewrites.chain(sums).chain(products) {
         let takes = match action {
             Action::Add(_) | Action::Multiply(_) => vec![class.clone(), parts.clone(), value.clone(), value.clone()],
-            _ => vec![class.clone(), value.clone()],
+            Action::Rewrite(_) => vec![class.clone(), value.clone()],
         };
         eg.add_write_primitive(RustRule { name, action, takes, known: Arc::default() }, None);
     }
     eg.parse_and_run_program(None, RULES)?;
     eg.update(|mut graph| insert_equal(&mut graph, seeds))?;
 
-    let mut values = Values::new();
+    let mut done = Progress::default();
     let (mut best, mut since_best) = (u64::MAX, 0);
     for step in 0..MAX_STEPS {
-        let (size, least) = eg.update(|mut graph| prepare(&mut graph, &seeds[0], step == 0, &mut values))?;
+        let (size, least) = eg.update(|mut graph| prepare(&mut graph, &seeds[0], step == 0, &mut done))?;
         since_best = if least < best { 0 } else { since_best + 1 };
         best = best.min(least);
         if size > MAX_NODES || since_best >= PATIENCE || !eg.step_rules("forms")?.updated {
