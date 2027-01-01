@@ -56,9 +56,10 @@ The engine, in `engine/src`, in the order that a calculation goes through it:
 - `exact/` holds values. `expr.rs` is a value as it might be written, and `canon/` reduces that
   to a sum of products of irreducible parts. This decides most equalities outright, and
   `canon/prove.rs` tries every proof on the rest, including whether a divisor is zero.
-  `search.rs` finds other ways to write a value, by applying every rewriting rule to every part
-  of it. `egraph.rs` and `rules.egg` hand the results to egglog to find more. "Simplest" is the
-  cost function in `egraph.rs`: few symbols, short integers, no roots in denominators.
+  `egraph.rs` finds other ways to write a value with egglog, which applies the rules in
+  `rules.egg` in every order. Some of those are written in Rust, and `search.rs` lists them.
+  "Simplest" is the cost function in `egraph.rs`: few symbols, short integers, no roots in
+  denominators.
 - `numeric/` computes decimals with a proven error bound, and double-checks every form before
   it is shown.
 - `display/` is how an answer is shown. `forms.rs` chooses which ways of writing it are worth

@@ -271,7 +271,7 @@ fn nested_roots_are_derived() {
     // A factor that is zero at one of the points used to test for divisibility.
     check(&[("(pi^2 - 9)/(pi - 3)", "3 + π"), ("(pi^3 - 2pi^2 - 9pi + 18)/(pi^2 - 5pi + 6)", "3 + π")]);
     // These used to go round in circles.
-    check(&[("sqrt((cos(3pi/8) + 8)*(cos(3pi/8) + 8))", "8 + √(2 - √2)/2")]);
+    check(&[("sqrt((cos(3pi/8) + 8)*(cos(3pi/8) + 8))", "8 + cos(3π/8)")]);
     // Joining these roots used to undo factoring, and be undone by it, for ever.
     assert_eq!(evaluate("sqrt(sin(7))/((11 - sqrt(7))/sqrt(12))", &Vars::new()).map(|_| ()), Ok(()));
 }
@@ -347,8 +347,8 @@ fn roots_of_sums_of_roots() {
     check(&[
         // Several of these are Ramanujan's.
         ("cbrt(cbrt(2) - 1)", "3^(1/3)·(1 + 2^(2/3) - 2^(1/3))/3"),
-        ("sqrt(cbrt(5) - cbrt(4))", "(2^(1/3) + 2^(2/3)·5^(1/3) - 5^(2/3))/3"),
-        ("sqrt(cbrt(28) - 3)", "(2^(1/3)·7^(2/3) - 1 - 2^(2/3)·7^(1/3))/3"),
+        ("sqrt(cbrt(5) - cbrt(4))", "(2^(1/3) + 20^(1/3) - 5^(2/3))/3"),
+        ("sqrt(cbrt(28) - 3)", "(2^(1/3)·7^(2/3) - 1 - 28^(1/3))/3"),
         ("root(7cbrt(20) - 19, 6)", "3^(2/3)·(5^(1/3) - 2^(1/3))/3"),
         ("root((3 + 2root(5, 4))/(3 - 2root(5, 4)), 4)", "(3 + √5 + 5^(1/4) + 5^(3/4))/2"),
         ("sqrt(1 + 2cbrt(2) + cbrt(4))", "1 + 2^(1/3)"),
@@ -416,7 +416,7 @@ fn fewer_waves() {
         ("sin(1) + sqrt(3)cos(1)", "2sin(1 + π/3)"),
         ("sin(1) + cos(1)", "cos(1) + sin(1)"),
         ("1 + 2cos(2) + 2cos(4) + 2cos(6)", "sin(7)/sin(1)"),
-        ("cos(1) - cos(2) + cos(3) - cos(4)", "sin(2)·sin(5/2)/cos(1/2)"),
+        ("cos(1) - cos(2) + cos(3) - cos(4)", "2cos(1)·(cos(2) - cos(3))"),
     ]);
     assert!(views("cos(1)cos(2)cos(4)").contains(&"sin(8)/(8sin(1))".into()));
 }
@@ -440,7 +440,7 @@ fn inverses_of_waves_end() {
         ("asin(sin(40°)/1.5)", "asin(2sin(2π/9)/3)"),
         ("atan(cos(pi/7))", "atan(cos(π/7))"),
         ("atan(sin(20°))", "atan(sin(π/9))"),
-        ("asin(sin(23.4°) sin(51.5°))", "asin(sin(13π/100)·sin(103π/360))"),
+        ("asin(sin(23.4°) sin(51.5°))", "asin(cos(77π/360)·sin(13π/100))"),
         ("tan(1 + 20°)", "tan(1 + π/9)"),
         ("atan(0.01) + asin(sin(44°))", "11π/45 + atan(1/100)"),
     ]);

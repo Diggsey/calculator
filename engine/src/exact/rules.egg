@@ -1,40 +1,12 @@
-; An expression only reaches this file after the exact core has proved that every
-; divisor is nonzero and every logarithm's argument is positive, so an existing
-; negative power is itself evidence that its base is nonzero.
-;
-; Sums and products hold all of their parts in no particular order, so no rules are
-; needed for reordering or regrouping.
-(datatype*
-  (E
-    (Num BigRat)
-    (Pi)
-    (Euler)
-    (Add Es)
-    (Mul Es)
-    (PowQ E BigRat)
-    (Pow E E)
-    (Ln E)
-    (Sin E)
-    (Cos E)
-    (Tan E)
-    (Asin E)
-    (Acos E)
-    (Atan E)
-    (Sinh E)
-    (Cosh E)
-    (Tanh E))
-  (sort Es (MultiSet E)))
-(sort Groups (MultiSet Es))
-(sort WithPart (UnstableFn (E) Es))
-(sort Joined (UnstableFn (Es) E))
-
-; These are kept up to date from Rust, between steps.
-; Strictly positive, starting from what interval arithmetic proved.
-(relation Pos (E))
-; Each part of a sum or product.
-(relation Part (Es E))
-
-(ruleset forms)
+; These work out what to add in Rust. All but the first are listed in search.rs.
+(rule ((Written e x)) ((prove-positive e x)) :ruleset forms)
+(rule ((Written e x)) ((standard-form e x)) :ruleset forms)
+(rule ((Written e x)) ((rewrite-trig e x)) :ruleset forms)
+(rule ((Written e x)) ((rewrite-arctan e x)) :ruleset forms)
+(rule ((Written e x)) ((rewrite-waves e x)) :ruleset forms)
+(rule ((Written e x)) ((rewrite-logs e x)) :ruleset forms)
+(rule ((Written e x)) ((rewrite-hyperbolic e x)) :ruleset forms)
+(rule ((Written e x)) ((add-roots e x)) :ruleset forms)
 
 ; A part that is a sum within a sum, or a product within a product.
 (rule ((= e (Add m)) (Part m x) (= x (Add k)) (= r (multiset-remove m x)))

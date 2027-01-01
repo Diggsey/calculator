@@ -28,6 +28,8 @@ fn shape(x: &Expr) -> Option<Form> {
         Expr::Mul(xs) if matches!(&xs[..], [Expr::Num(q), Expr::Add(_)] if *q == int(-1)) => return None,
         Expr::Mul(xs) if xs.iter().any(|x| matches!(x, Expr::Add(_))) => Form::Factored,
         Expr::Mul(_) => Form::Product,
+        // 1/√2, when there is √2/2
+        Expr::Pow(b, e) if matches!((&**b, &**e), (Expr::Num(_), Expr::Num(q)) if *q < int(0)) => return None,
         _ => Form::Compact,
     })
 }
@@ -43,14 +45,17 @@ pub(crate) fn exact(original: &Expr, value: &Canon) -> Result<Found, Error> {
     if matches!(expanded, Expr::Num(_)) {
         return Ok(Found::Listed(vec![(Form::Simplest, expanded)]));
     }
-    let mut found = search(value);
+    let entered = original.tidy();
+    let mut found = search(value, Some(&entered));
     if let Some(q) = number_among(value, &found) {
         return Ok(Found::Number(q));
     }
-    found.sort_by_cached_key(|x| (cost(x), x.to_string()));
-    // What was typed is only worth showing if nothing found is as simple.
-    let entered = original.tidy();
-    if cost(&entered) < cost(&found[0]) {
+    let standard = expanded.tidy();
+    // What was typed is only worth showing if nothing else is as simple.
+    found.retain(|x| *x != entered || *x == standard);
+    // The standard form wins ties, so that asin(1) is π/2.
+    found.sort_by_cached_key(|x| (cost(x), *x != standard, x.to_string()));
+    if found.first().is_none_or(|x| cost(&entered) < cost(x)) {
         found.insert(0, entered);
     }
 
