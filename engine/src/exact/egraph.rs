@@ -1,22 +1,18 @@
 //! Finds equal ways of writing a number. All use of egglog is in this module,
-//! because its extraction API is still changing between releases.
+//! because its API is still changing between releases.
 
 use crate::exact::canon::factor;
 use crate::exact::expr::{Expr, Func, Q};
-use egglog::ast::Literal;
-use egglog::extract::{CostModel, Extractor};
 use egglog::sort::Q as EggQ;
-use egglog::{ArcSort, Core, EGraph, Enode, FullState, Function, RawValues, Term, TermDag, TermId, Value, Write};
+use egglog::{Core, EGraph, FullState, RawValues, Read, Value, Write};
 use num_traits::{One, Signed, ToPrimitive};
+use std::collections::HashMap;
 
 const RULES: &str = include_str!("rules.egg");
 // Limits are on work rather than time, so the same input always gives the same answer.
 const MAX_TUPLES: usize = 1_500;
 const MAX_STEPS: usize = 8;
 const VARIANTS: usize = 40;
-
-/// What "simplest" means: few symbols, short integers, no roots in denominators.
-struct Simplest;
 
 fn digits(q: &Q) -> u64 {
     let len = |n: &num_bigint::BigInt| n.abs().to_string().len() as u64;
@@ -30,23 +26,114 @@ fn exponent_cost(q: &Q) -> u64 {
     shape + q.is_negative() as u64 + if root_in_denominator { 5 } else { 0 }
 }
 
-impl CostModel<u64> for Simplest {
-    fn fold(&self, _head: &str, children: &[u64], head: u64) -> u64 {
-        children.iter().fold(head, |a, b| a.saturating_add(*b))
-    }
+/// One way to write a class of equal expressions, in terms of other classes.
+enum Node {
+    Num(Q),
+    Pi,
+    E,
+    Add(Value, Value),
+    Mul(Value, Value),
+    PowQ(Value, Q),
+    Pow(Value, Value),
+    Call(Func, Value),
+}
 
-    fn enode_cost(&self, eg: &EGraph, func: &Function, node: &Enode<'_>) -> u64 {
-        match func.name() {
-            "Num" => digits(&eg.value_to_base::<EggQ>(node.children[0]).0),
-            "PowQ" => exponent_cost(&eg.value_to_base::<EggQ>(node.children[1]).0),
-            "Pow" => 2,
-            head if Func::from_head(head).is_some() => 3,
-            _ => 1,
+impl Node {
+    /// What it costs without the classes it refers to. Never zero, so that an expression
+    /// always costs more than any part of it.
+    fn own_cost(&self) -> u64 {
+        match self {
+            Node::Num(q) => digits(q),
+            Node::PowQ(_, q) => exponent_cost(q),
+            Node::Pow(..) => 2,
+            Node::Call(..) => 3,
+            Node::Pi | Node::E | Node::Add(..) | Node::Mul(..) => 1,
         }
     }
 
-    fn base_value_cost(&self, _: &EGraph, _: &ArcSort, _: Value) -> u64 {
-        0 // counted by the node that holds it
+    fn parts(&self) -> impl Iterator<Item = Value> {
+        let (a, b) = match *self {
+            Node::Num(_) | Node::Pi | Node::E => (None, None),
+            Node::PowQ(a, _) | Node::Call(_, a) => (Some(a), None),
+            Node::Add(a, b) | Node::Mul(a, b) | Node::Pow(a, b) => (Some(a), Some(b)),
+        };
+        a.into_iter().chain(b)
+    }
+}
+
+/// Every node in the graph, each with the class it belongs to. The order settles which of
+/// two equally cheap forms is used.
+fn read_nodes(graph: &FullState) -> Result<Vec<(Value, Node)>, egglog::Error> {
+    let mut nodes = vec![];
+    let mut read = |head: &str, node: &dyn Fn(&[Value]) -> Node| {
+        graph.constructor_enodes(head, |row| nodes.push((row.eclass, node(row.children))))
+    };
+    let number = |v: Value| graph.value_to_base::<EggQ>(v).0;
+    read("Num", &|x| Node::Num(number(x[0])))?;
+    read("Pi", &|_| Node::Pi)?;
+    read("Euler", &|_| Node::E)?;
+    read("Add", &|x| Node::Add(x[0], x[1]))?;
+    read("Mul", &|x| Node::Mul(x[0], x[1]))?;
+    read("PowQ", &|x| Node::PowQ(x[0], number(x[1])))?;
+    read("Pow", &|x| Node::Pow(x[0], x[1]))?;
+    for f in Func::ALL {
+        read(f.head(), &|x| Node::Call(f, x[0]))?;
+    }
+    Ok(nodes)
+}
+
+/// The cheapest way to write each class.
+struct Cheapest<'a> {
+    costs: HashMap<Value, u64>,
+    nodes: HashMap<Value, &'a Node>,
+}
+
+impl<'a> Cheapest<'a> {
+    fn new(nodes: &'a [(Value, Node)]) -> Self {
+        let mut found = Cheapest { costs: HashMap::new(), nodes: HashMap::new() };
+        // A class can get cheaper after something that uses it was priced, so this goes
+        // round until nothing changes.
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for (class, node) in nodes {
+                let Some(cost) = found.cost(node) else { continue };
+                if found.costs.get(class).is_none_or(|least| cost < *least) {
+                    found.costs.insert(*class, cost);
+                    changed = true;
+                }
+            }
+        }
+        // Of those that cost the same, the first is used. That puts sums before products, so
+        // 1 + π/4 rather than (4 + π)/4.
+        for (class, node) in nodes {
+            if found.cost(node).is_some_and(|cost| cost == found.costs[class]) {
+                found.nodes.entry(*class).or_insert(node);
+            }
+        }
+        found
+    }
+
+    /// The least that an expression starting with this node can cost, if there is a price
+    /// for all of its parts yet.
+    fn cost(&self, node: &Node) -> Option<u64> {
+        node.parts().try_fold(node.own_cost(), |sum, x| Some(sum.saturating_add(*self.costs.get(&x)?)))
+    }
+
+    /// The cheapest expression starting with this node.
+    fn write(&self, node: &Node) -> Expr {
+        // Parts always cost less than the whole, so this can't go round in circles.
+        let part = |x: &Value| self.write(self.nodes[x]);
+        match node {
+            Node::Num(q) => Expr::Num(q.clone()),
+            Node::Pi => Expr::Pi,
+            Node::E => Expr::E,
+            Node::Add(a, b) => Expr::Add(vec![part(a), part(b)]),
+            Node::Mul(a, b) => Expr::Mul(vec![part(a), part(b)]),
+            Node::PowQ(a, q) => part(a).powq(q.clone()),
+            Node::Pow(a, b) => part(a).pow(part(b)),
+            Node::Call(f, a) => Expr::call(*f, part(a)),
+        }
     }
 }
 
@@ -102,33 +189,6 @@ fn insert_equal(graph: &mut FullState, equal: &[Expr]) -> Result<(), egglog::Err
     Ok(())
 }
 
-fn read_rational(dag: &TermDag, id: TermId) -> Option<Q> {
-    let Term::App(_, parts) = dag.get(id) else { return None };
-    let mut ints = parts.iter().map(|p| match dag.get(*p) {
-        Term::App(_, s) => match dag.get(*s.first()?) {
-            Term::Lit(Literal::String(s)) => s.parse().ok(),
-            _ => None,
-        },
-        _ => None,
-    });
-    Some(Q::new(ints.next()??, ints.next()??))
-}
-
-fn from_egg(dag: &TermDag, id: TermId) -> Option<Expr> {
-    let Term::App(head, args) = dag.get(id) else { return None };
-    let arg = |i: usize| from_egg(dag, args[i]);
-    match head.as_str() {
-        "Num" => Some(Expr::Num(read_rational(dag, args[0])?)),
-        "Pi" => Some(Expr::Pi),
-        "Euler" => Some(Expr::E),
-        "Add" => Some(Expr::Add(vec![arg(0)?, arg(1)?])),
-        "Mul" => Some(Expr::Mul(vec![arg(0)?, arg(1)?])),
-        "Pow" => Some(arg(0)?.pow(arg(1)?)),
-        "PowQ" => Some(arg(0)?.powq(read_rational(dag, args[1])?)),
-        head => Some(Expr::call(Func::from_head(head)?, arg(0)?)),
-    }
-}
-
 fn has_root(x: &Expr) -> bool {
     matches!(x, Expr::Pow(_, e) if matches!(&**e, Expr::Num(q) if !q.is_integer())) || x.children().into_iter().any(has_root)
 }
@@ -173,8 +233,9 @@ fn undoes(f: Func, arg: &Expr) -> bool {
     matches!(f, Func::Sin | Func::Cos | Func::Tan) && matches!(inner, Expr::Call(Func::Asin | Func::Acos | Func::Atan, _))
 }
 
-/// The cost of one specific tree, on the extractor's scale plus
-/// penalties that need to see more than one node at a time.
+/// What "simplest" means: few symbols, short integers, no roots in denominators. This is
+/// on the same scale as `Node::own_cost`, plus penalties that need to see more than one
+/// node at a time.
 pub(crate) fn cost(x: &Expr) -> u64 {
     let below = |xs: &[Expr]| xs.iter().map(cost).sum::<u64>() + xs.len() as u64 - 1;
     match x {
@@ -262,13 +323,16 @@ fn search(seeds: &[Expr], parts: &[Vec<Expr>], positive: &[Expr]) -> Result<Vec<
         }
     }
 
-    // Looked up again because joining classes can change which value stands for them.
-    let root = eg.update(|mut graph| insert(&mut graph, &seeds[0]))?;
-    let sort = eg.get_sort_by_name("E").expect("rules.egg declares it").clone();
-    let extractor = Extractor::compute_costs_from_rootsorts(Some(vec![sort]), &eg, Simplest);
-    let mut dag = TermDag::default();
-    let variants = extractor.extract_variants(&eg, &mut dag, root, VARIANTS);
-    Ok(variants.iter().filter_map(|(_, t)| from_egg(&dag, *t)).collect())
+    let (root, nodes) = eg.update(|mut graph| {
+        // Looked up again because joining classes can change which value stands for them.
+        let root = insert(&mut graph, &seeds[0])?;
+        Ok((root, read_nodes(&graph)?))
+    })?;
+    let cheapest = Cheapest::new(&nodes);
+    let mut variants: Vec<&Node> = nodes.iter().filter(|(class, _)| *class == root).map(|(_, node)| node).collect();
+    variants.sort_by_key(|node| cheapest.cost(node));
+    variants.truncate(VARIANTS);
+    Ok(variants.into_iter().map(|node| cheapest.write(node)).collect())
 }
 
 #[cfg(test)]

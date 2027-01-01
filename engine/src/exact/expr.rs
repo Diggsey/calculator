@@ -57,10 +57,6 @@ impl Func {
     pub fn head(self) -> &'static str {
         self.names().1
     }
-
-    pub fn from_head(head: &str) -> Option<Func> {
-        Func::ALL.into_iter().find(|f| f.head() == head)
-    }
 }
 
 /// Division is multiplication by a power of -1, and roots are fractional powers.
