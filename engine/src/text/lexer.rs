@@ -2,6 +2,7 @@
 
 use crate::Error;
 use crate::exact::expr::Q;
+use crate::syntax::ROOTS;
 use num_bigint::BigInt;
 
 /// Powers of ten past this aren't worth writing out.
@@ -14,6 +15,8 @@ pub(crate) enum Token {
     Name(String),
     Times(char),
     Op(char),
+    /// A sign for a root, by its position in `ROOTS`.
+    Root(usize),
     /// A raised number, as in 3².
     Raised(i64),
 }
@@ -150,8 +153,9 @@ pub(crate) fn tokens(text: &str, shown: bool) -> Result<(Vec<Token>, Vec<bool>),
                 c @ ('*' | '×' | '·') => Token::Times(c),
                 '÷' => Token::Op('/'),
                 '−' => Token::Op('-'),
-                c @ ('+' | '-' | '/' | '^' | '(' | ')' | ',' | '√' | '!' | '%' | '|') => Token::Op(c),
+                c @ ('+' | '-' | '/' | '^' | '(' | ')' | ',' | '!' | '%' | '|') => Token::Op(c),
                 c @ ('=' | '≈') if shown => Token::Op(c),
+                c if ROOTS.contains(&c) => Token::Root(ROOTS.iter().position(|r| *r == c).unwrap_or_default()),
                 c => return error(format!("unexpected '{c}'")),
             },
         };

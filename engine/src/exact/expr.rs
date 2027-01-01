@@ -1,9 +1,9 @@
 //! Exact expression trees and their text form.
 
-use crate::syntax::{Join, Syntax};
+use crate::syntax::{Join, ROOTS, Syntax};
 use num_bigint::BigInt;
 use num_rational::BigRational;
-use num_traits::{One, Signed, Zero};
+use num_traits::{One, Signed, ToPrimitive, Zero};
 use std::fmt;
 
 pub(crate) type Q = BigRational;
@@ -267,15 +267,47 @@ fn prec(x: &Syntax) -> Prec {
     match x {
         Syntax::Sum(_) => Prec::Sum,
         Syntax::Product(..) | Syntax::Negative(..) => Prec::Product,
-        Syntax::Power(..) | Syntax::Root(_) => Prec::Power,
+        Syntax::Power(..) | Syntax::Root(..) => Prec::Power,
         _ => Prec::Atom,
     }
 }
 
+/// −e, if e would be written with a minus sign in front of all of it.
 fn negative_exponent(e: &Expr) -> Option<Expr> {
+    let is_negative = |x: &Expr| match x {
+        Expr::Num(q) => q.is_negative(),
+        Expr::Mul(xs) => matches!(&xs[0], Expr::Num(q) if q.is_negative()),
+        _ => false,
+    };
     match e {
-        Expr::Num(q) if q.is_negative() => Some(Expr::Num(-q)),
-        _ => None,
+        Expr::Add(xs) if xs.iter().all(is_negative) => Some(Expr::Add(xs.iter().map(Expr::with_sign_flipped).collect())),
+        e => is_negative(e).then(|| e.with_sign_flipped()),
+    }
+}
+
+/// The n for which something to the power of e is an nth root. What was typed can have 1/3 as
+/// a division rather than as one number.
+fn root_degree(e: &Expr) -> Option<BigInt> {
+    let degree = match e {
+        Expr::Num(q) if q.numer().is_one() => q.denom(),
+        Expr::Pow(b, e) => match (&**b, &**e) {
+            (Expr::Num(n), Expr::Num(q)) if n.is_integer() && *q == int(-1) => n.numer(),
+            _ => return None,
+        },
+        Expr::Mul(xs) => match &xs[..] {
+            [Expr::Num(one), x] if one.is_one() => return root_degree(x),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    (*degree > BigInt::one()).then(|| degree.clone())
+}
+
+/// The nth root of x, with a sign if there is one for it.
+fn root_syntax(x: &Expr, n: BigInt) -> Syntax {
+    match n.to_usize() {
+        Some(n) if n < ROOTS.len() + 2 => Syntax::Root(n - 2, Box::new(wrap(x, Prec::Atom))),
+        _ => Syntax::Call("root".into(), vec![x.syntax(), Syntax::number(n)]),
     }
 }
 
@@ -358,8 +390,10 @@ impl Expr {
             }
             Expr::Mul(xs) => product_syntax(xs),
             Expr::Pow(_, e) if negative_exponent(e).is_some() => product_syntax(std::slice::from_ref(self)),
-            Expr::Pow(b, e) if matches!(&**e, Expr::Num(q) if *q == ratio(1, 2)) => Syntax::Root(Box::new(wrap(b, Prec::Atom))),
-            Expr::Pow(b, e) => wrap(b, Prec::Atom).power(wrap(e, Prec::Atom)),
+            Expr::Pow(b, e) => match root_degree(e) {
+                Some(n) => root_syntax(b, n),
+                None => wrap(b, Prec::Atom).power(wrap(e, Prec::Atom)),
+            },
         }
     }
 }

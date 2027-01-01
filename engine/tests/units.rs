@@ -482,7 +482,7 @@ fn intervals() {
         ("1000 to decade", "3 decade"),
         ("8 frequency_ratio to octave", "3 octave"),
         ("440 Hz * (12 semitone to frequency_ratio)", "880 Hz"),
-        ("440 Hz * (3 semitone to frequency_ratio)", "440·2^(1/4) Hz"),
+        ("440 Hz * (3 semitone to frequency_ratio)", "440∜2 Hz"),
         ("20 dB/decade * 2 decade", "40 dB"),
         ("6 dB/octave * 3 octave", "18 dB"),
         ("20 dB/decade to dB/octave to dB/decade", "20 dB/decade"),

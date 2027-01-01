@@ -77,7 +77,7 @@ fn value(node: &Syntax, vars: &Vars) -> Result<Quantity, Error> {
         }
         Syntax::Brackets(x) => value(x, vars)?,
         Syntax::Bars(x) => functions::function("abs").expect("abs is in the table").apply(&[value(x, vars)?])?,
-        Syntax::Root(x) => value(x, vars)?.power(&Expr::Num(ratio(1, 2)).into())?,
+        Syntax::Root(sign, x) => value(x, vars)?.power(&Expr::Num(ratio(1, *sign as i64 + 2)).into())?,
         Syntax::Factorial(x) => functions::factorial(value(x, vars)?.plain("factorials need a whole number")?)?.into(),
         Syntax::Percent(x) => value(x, vars)?.measured_in(percent())?,
         Syntax::Power(x, n) => value(x, vars)?.power(&value(n, vars)?)?,

@@ -223,7 +223,7 @@ fn measured(number: Syntax, unit: &Unit, written: UnitSyntax, exact: bool) -> Sy
     let single = matches!(size, Syntax::Number(_) | Syntax::Mixed(..));
     // % binds more tightly than powers and roots.
     let percent = matches!(&written, UnitSyntax::Named(name) if name == "%");
-    let loose = percent && number.has(|x| matches!(x, Syntax::Power(..) | Syntax::Root(_)));
+    let loose = percent && number.has(|x| matches!(x, Syntax::Power(..) | Syntax::Root(..)));
     // In 2π °C it is only the π that has the unit, and a reading can't be doubled.
     let times = |x: &Syntax| matches!(x, Syntax::Product(_, rest) if rest.iter().any(|(join, _)| *join == Join::Times('×')));
     let product = unit.reading().is_some() && !single && (exact || number.has(times));

@@ -101,7 +101,10 @@ pub(crate) fn layout(node: &Syntax) -> Layout {
         Syntax::Words(words) => text(words),
         Syntax::Brackets(x) => Layout::Brackets(boxed(x)),
         Syntax::Bars(x) => Layout::Bars(boxed(x)),
-        Syntax::Root(x) => Layout::Root(None, Box::new(layout(x).bare())),
+        Syntax::Root(sign, x) => {
+            let degree = (*sign > 0).then(|| Box::new(whole(*sign as i64 + 2)));
+            Layout::Root(degree, Box::new(layout(x).bare()))
+        }
         Syntax::Factorial(x) => row(vec![layout(x), text("!")]),
         Syntax::Percent(x) => row(vec![layout(x), text("%")]),
         Syntax::Power(x, n) => power(layout(x), layout(n)),

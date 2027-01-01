@@ -10,7 +10,7 @@
 use crate::Error;
 use crate::quantity::functions;
 use crate::quantity::units::{BEFORE, Unit};
-use crate::syntax::{Join, Line, Syntax, Target, UnitSyntax};
+use crate::syntax::{Join, Line, ROOTS, Syntax, Target, UnitSyntax};
 use crate::text::lexer::{Token, error, number, tokens};
 use std::collections::HashSet;
 
@@ -277,6 +277,7 @@ impl Parser {
                 self.unit(false)?;
                 let part = |t: &Token| match t {
                     Token::Name(x) | Token::Number(x) => x.clone(),
+                    Token::Root(sign) => ROOTS[*sign].to_string(),
                     Token::Op(c) | Token::Times(c) => c.to_string(),
                     Token::Raised(n) => format!("^{n}"),
                 };
@@ -301,7 +302,7 @@ impl Parser {
     fn is_factor(&self) -> Result<bool, Error> {
         Ok(match self.next() {
             Some(Token::Name(name)) => name != "to" && name != "mod",
-            Some(Token::Op('(' | '√')) => true,
+            Some(Token::Op('(') | Token::Root(_)) => true,
             Some(Token::Op('|')) => !self.in_bars,
             Some(Token::Number(_)) if !self.is_after_value() => return error("missing operator before a number"),
             Some(Token::Number(_)) => true,
@@ -369,7 +370,7 @@ impl Parser {
     /// Checks what is after a %. Someone writing 7 % (3) may well want a remainder.
     fn check_percent(&self) -> Result<(), Error> {
         let operator = self.is_word("to") || self.is_word("mod");
-        if !operator && matches!(self.next(), Some(Token::Name(_) | Token::Number(_) | Token::Op('(' | '√'))) {
+        if !operator && matches!(self.next(), Some(Token::Name(_) | Token::Number(_) | Token::Op('(') | Token::Root(_))) {
             return error("% means percent, as in 20% * 50; for a remainder, write 7 mod 3");
         }
         Ok(())
@@ -393,7 +394,7 @@ impl Parser {
                 self.expect('|')?;
                 Ok(Syntax::Bars(Box::new(x)))
             }
-            Token::Op('√') => Ok(Syntax::Root(Box::new(self.nested(|p| p.postfix(false, true))?))),
+            Token::Root(sign) => Ok(Syntax::Root(sign, Box::new(self.nested(|p| p.postfix(false, true))?))),
             Token::Op(c) | Token::Times(c) => error(format!("unexpected '{c}'")),
             Token::Raised(_) => error("a raised power needs something before it"),
             Token::Name(name) => self.name(name),
@@ -413,7 +414,9 @@ impl Parser {
         // It isn't clear how much of the number these would apply to.
         let before = self.at.checked_sub(2).map(|i| &self.tokens[i]);
         let after = self.tokens.get(self.at + 3);
-        if matches!(before, Some(Token::Op('/' | '√'))) || matches!(after, Some(Token::Op('^' | '!') | Token::Raised(_))) {
+        if matches!(before, Some(Token::Op('/') | Token::Root(_)))
+            || matches!(after, Some(Token::Op('^' | '!') | Token::Raised(_)))
+        {
             return error("put brackets around a mixed number here, as in (1 2/3)^2");
         }
         let node = Syntax::Mixed(whole, top.clone(), bottom.clone());

@@ -44,7 +44,7 @@ fn hyperbolic_functions() {
         ("sinh(2) - 2sinh(1) cosh(1)", "0"),
         ("tanh(2) - 2tanh(1)/(1 + tanh(1)^2)", "0"),
         ("atan(sinh(1)) - asin(tanh(1))", "0"),
-        ("2^pi + 2^-pi", "2^π + 2^(-π)"),
+        ("2^pi + 2^-pi", "2^π + 1/2^π"),
         ("e^2 + e", "e + e^2"),
     ]);
 }

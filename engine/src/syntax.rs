@@ -7,6 +7,9 @@
 
 use std::fmt;
 
+/// The signs for roots that there are: square, cube and fourth.
+pub(crate) const ROOTS: [char; 3] = ['√', '∛', '∜'];
+
 /// Any calculation or answer, or part of one.
 #[derive(Clone, Debug)]
 pub(crate) enum Syntax {
@@ -23,7 +26,8 @@ pub(crate) enum Syntax {
     Brackets(Box<Syntax>),
     /// The size of something, between upright lines.
     Bars(Box<Syntax>),
-    Root(Box<Syntax>),
+    /// Written with the sign at this position in `ROOTS`. Any other root is a `Call`.
+    Root(usize, Box<Syntax>),
     Factorial(Box<Syntax>),
     Percent(Box<Syntax>),
     Power(Box<Syntax>, Box<Syntax>),
@@ -114,7 +118,7 @@ impl Syntax {
     /// The parts of this, apart from any that are in brackets.
     pub(crate) fn parts(&self) -> Vec<&Syntax> {
         match self {
-            Syntax::Root(x)
+            Syntax::Root(_, x)
             | Syntax::Factorial(x)
             | Syntax::Percent(x)
             | Syntax::Raised(x, _)
@@ -169,7 +173,7 @@ impl fmt::Display for Syntax {
             }
             Syntax::Brackets(x) => write!(f, "({x})"),
             Syntax::Bars(x) => write!(f, "|{x}|"),
-            Syntax::Root(x) => write!(f, "√{x}"),
+            Syntax::Root(sign, x) => write!(f, "{}{x}", ROOTS[*sign]),
             Syntax::Factorial(x) => write!(f, "{x}!"),
             Syntax::Percent(x) => write!(f, "{x}%"),
             Syntax::Power(x, n) => write!(f, "{x}^{n}"),

@@ -832,7 +832,7 @@ fn the_reference_panel_can_be_searched() {
 #[test]
 fn the_fonts_have_every_symbol() {
     let s = Screen::new(&[]);
-    let mut text = "□√∛πφτ·×÷−≈…⁰¹²³⁴⁵⁶⁷⁸⁹⁻".to_string();
+    let mut text = "□√∛∜πφτ·×÷−≈…⁰¹²³⁴⁵⁶⁷⁸⁹⁻".to_string();
     UNITS.iter().for_each(|u| text += u.symbol);
     engine::units::PREFIXES.iter().for_each(|p| text += p.symbol);
     keypad::faces(Mode::Advanced).iter().for_each(|k| text += k.0);

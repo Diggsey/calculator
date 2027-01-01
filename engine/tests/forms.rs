@@ -10,7 +10,7 @@ fn view_lists() {
     assert_eq!(views("sqrt(8) + 1/2"), ["1/2 + 2√2", "(1 + 4√2)/2", "3.32842712474…"]);
     // The typed form is shown only when it is the simplest.
     assert_eq!(views("1/sqrt(2)"), ["√2/2", "0.707106781186…"]);
-    assert_eq!(views("1/(1 + sqrt(2) + cbrt(3))")[0], "1/(1 + √2 + 3^(1/3))");
+    assert_eq!(views("1/(1 + sqrt(2) + cbrt(3))")[0], "1/(1 + √2 + ∛3)");
     assert_eq!(views("22/7"), ["3 1/7", "22/7", "3.(142857)", "2·11/7", "3.14285714285…"]);
     assert_eq!(views("-7/6"), ["-1 1/6", "-7/6", "-1.1(6)", "-7/(2·3)", "-1.16666666666…"]);
     assert_eq!(views("1/8"), ["1/8", "1/2^3", "0.125"]);
@@ -125,6 +125,13 @@ fn simpler_forms() {
         // What was typed can be built on, and not only its standard form.
         ("pi + ln(2) + e + ln(5) + sinh(1)", "e + π + ln(10) + sinh(1)"),
         ("(sin(1) + tan(1))/(e^2/sin(1))", "sin(1)·(sin(1) + tan(1))/e^2"),
+        // Dividing rather than a negative power, and a sign for any root that has one.
+        ("sqrt(sqrt(1/e))", "1/∜e"),
+        ("e^-pi sin(1)", "sin(1)/e^π"),
+        ("e^(-pi - 1)", "1/e^(1 + π)"),
+        ("2^(1/4) pi", "π·∜2"),
+        ("root(pi, 5)", "root(π, 5)"),
+        ("pi^(2/3)", "π^(2/3)"),
         // Nothing but the rules simplifies these.
         ("sin(4)*sin(4) + pi", "π + sin(4)^2"),
         ("(pi - 4)^3/(pi - 4) + e", "e + (π - 4)^2"),
@@ -157,7 +164,7 @@ fn simpler_forms() {
 fn long_powers_stay_powers() {
     check(&[
         ("2^2^100", "2^(2^100)"),
-        ("2^-2^100", "2^(-2^100)"),
+        ("2^-2^100", "1/2^(2^100)"),
         ("1.01^100000 * 5", "5(101/100)^100000"),
         ("(1 + 0.04125/365)^(365*30)", "(292033/292000)^10950"),
         ("1.0325^3000.5", "(413/400)^(6001/2)"),
@@ -190,7 +197,7 @@ fn precision_follows_the_numbers() {
         ("floor(3 + pi * 10^-1500)", "3"),
         ("sign(exp(1e-3000) - 1)", "1"),
         ("nCr(10^20, 2)", "4999999999999999999950000000000000000000"),
-        ("(pi^(-1/3) - sqrt(9))^2", "(1/π^(1/3) - 3)^2"),
+        ("(pi^(-1/3) - sqrt(9))^2", "(1/∛π - 3)^2"),
     ]);
     assert!(evaluate("1/(e^(1e-3000) - 1)", &Vars::new()).is_ok());
     let views = |text| evaluate(text, &Vars::new()).unwrap().views(12);
