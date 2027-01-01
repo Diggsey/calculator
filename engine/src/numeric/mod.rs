@@ -15,7 +15,7 @@ use num_traits::{One, Signed, ToPrimitive, Zero};
 use real::Real;
 
 /// The precision limit for deciding a sign, in bits, for expressions without long numbers.
-const MAX_SIGN_BITS: u64 = 8_192;
+pub(crate) const MAX_SIGN_BITS: u64 = 8_192;
 /// The limit whatever is in the expression.
 const MAX_BITS: u64 = 100_000;
 /// Longer whole numbers than this aren't worked out by rounding.
@@ -85,17 +85,44 @@ fn precisions(least: u64, most: u64) -> impl Iterator<Item = u64> {
     std::iter::successors(Some(least), |w| Some(w * 2)).take_while(move |w| w / 2 < most).map(move |w| w.min(most.max(least)))
 }
 
-/// The largest whole number that is no more than x, for an x that isn't known to be whole.
-pub(crate) fn floor(x: &Expr) -> Result<BigInt, Error> {
+/// The largest whole number that is no more than x. If this many bits aren't enough to tell
+/// which one it is, then it gives the two that it is between.
+pub(crate) fn floor(x: &Expr, max_bits: u64) -> Result<(BigInt, BigInt), Error> {
     let size = [64, 512, 4096].into_iter().find_map(|w| real(x, w)?.top()).and_then(|top| top.max(0.into()).to_u64());
     let size = size.filter(|n| *n <= MAX_WHOLE_BITS).ok_or(Error::TooLarge)?;
-    let found = precisions(64, limit(x)).find_map(|bits| {
-        let t = enclose(x, size + bits)?;
+    let mut found = None;
+    for bits in precisions(64, max_bits) {
         let p = size + bits;
-        let k: BigInt = t.lo() >> p;
-        (k == t.hi() >> p).then_some(k)
-    });
+        if let Some(t) = enclose(x, p) {
+            let (least, most): (BigInt, BigInt) = (t.lo() >> p, t.hi() >> p);
+            let settled = least == most;
+            found = Some((least, most));
+            if settled {
+                break;
+            }
+        }
+    }
     found.ok_or(Error::Undetermined)
+}
+
+/// The only fraction that x might be equal to, going by this many bits, if it is a fraction
+/// of a reasonable length. Nothing else that short would be anywhere near as close.
+pub(crate) fn nearby_fraction(x: &Expr, bits: u64) -> Option<Q> {
+    let x = enclose(x, bits)?;
+    let unit = BigInt::from(1) << bits;
+    let (mut lo, mut hi) = (Q::new(x.lo(), unit.clone()), Q::new(x.hi(), unit));
+    // Its continued fraction, as far as both ends agree.
+    let mut wholes = vec![];
+    while lo.ceil() > hi {
+        if wholes.len() as u64 > bits / 2 {
+            return None;
+        }
+        let whole = lo.floor();
+        (lo, hi) = ((&hi - &whole).recip(), (&lo - &whole).recip());
+        wholes.push(whole);
+    }
+    let found = wholes.into_iter().rev().fold(lo.ceil(), |x, whole| whole + x.recip());
+    (found.denom().bits() <= bits / 4).then_some(found)
 }
 
 /// Compares two expressions to about 50 digits. `None` if that can't be settled.
@@ -231,4 +258,23 @@ fn leading(mut top: BigInt, mut bottom: BigInt, significant: usize) -> (String, 
     let exponent = text.len() as i64 - 1 - places;
     text.truncate(significant);
     (text, exponent)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::exact::expr::{int, ratio};
+
+    #[test]
+    fn nearby_fractions() {
+        let root = Expr::int(2).powq(ratio(1, 2));
+        for q in [ratio(-7, 3), ratio(0, 1), ratio(5, 1), ratio(1, 1_000_003), ratio(-355, 113)] {
+            // √2·√2 isn't a fraction as far as its digits can say.
+            let x = Expr::Mul(vec![Expr::Num(&q / int(2)), root.clone(), root.clone()]);
+            assert_eq!(nearby_fraction(&x, 256), Some(q));
+        }
+        for x in [root, Expr::Pi, Expr::E.negated()] {
+            assert_eq!(nearby_fraction(&x, 256), None, "{x}");
+        }
+    }
 }

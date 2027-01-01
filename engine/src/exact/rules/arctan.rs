@@ -18,7 +18,7 @@ use super::{algebraic, waves};
 use crate::Error;
 use crate::exact::canon::{Atom, Canon, Mono, Res, merge, single};
 use crate::exact::expr::{Expr, Func, Q, int, ratio};
-use crate::numeric;
+use crate::numeric::{self, MAX_SIGN_BITS};
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::{One, Signed, ToPrimitive, Zero};
@@ -150,7 +150,7 @@ fn undo_tangent(x: &Canon) -> Option<Canon> {
 fn nearest_turn(u: Canon) -> Option<Canon> {
     let turns = Expr::Mul(vec![u.to_expr(), Expr::Pi.powq(int(-1))]);
     let turns = Expr::Add(vec![turns, Expr::Num(ratio(1, 2))]);
-    let k = numeric::floor(&turns).ok()?;
+    let (k, _) = numeric::floor(&turns, MAX_SIGN_BITS).ok().filter(|(least, most)| least == most)?;
     Some(u.add(&Canon::num_pi(-Q::from_integer(k))))
 }
 

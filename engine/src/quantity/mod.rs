@@ -12,7 +12,7 @@ pub mod functions;
 pub mod units;
 
 use crate::Error;
-use crate::exact::decide::canon;
+use crate::exact::decide::{canon, number};
 use crate::exact::expr::{Expr, Q, int, ratio};
 use crate::quantity::units::{Dimension, FREQUENCY, Logarithm, Scale, Unit, ratio_of_kind};
 use num_traits::Zero;
@@ -282,7 +282,7 @@ impl Quantity {
         if self.is_plain() {
             return Ok(self.value.pow(k.clone()).into());
         }
-        match canon(k)?.as_num() {
+        match number(k)? {
             Some(k) => self.powq(&k),
             None if self.dimension.is_number() => Ok(self.value.pow(k.clone()).into()),
             None => error(format!("{} can only be raised to a fraction or whole number", self.describe())),

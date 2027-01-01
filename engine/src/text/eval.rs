@@ -1,7 +1,7 @@
 //! Works out what the text of a calculation comes to, as an exact quantity.
 
 use crate::Error;
-use crate::exact::decide::canon;
+use crate::exact::decide::{canon, number};
 use crate::exact::expr::{Expr, int, ratio};
 use crate::quantity::Quantity;
 use crate::quantity::functions;
@@ -141,7 +141,7 @@ fn unit_of(node: &UnitSyntax, vars: &Vars) -> Result<Unit, Error> {
         UnitSyntax::Raised(x, n) => reasonable(unit_of(x, vars)?.power(&int(*n))),
         UnitSyntax::Power(x, n) => {
             let n = value(n, vars)?;
-            match canon(n.plain("a power has to be a plain number")?)?.as_num() {
+            match number(n.plain("a power has to be a plain number")?)? {
                 Some(n) => reasonable(unit_of(x, vars)?.power(&n)),
                 None => Err(Error::Units("a unit can only be raised to a fraction or whole number".into())),
             }

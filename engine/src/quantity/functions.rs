@@ -6,9 +6,8 @@
 //! out exactly, and give an error rather than guess if it can't be settled.
 
 use crate::Error;
-use crate::exact::decide::canon;
+use crate::exact::decide::{canon, floor, number};
 use crate::exact::expr::{Expr, Func, Q, int, ratio};
-use crate::numeric;
 use crate::quantity::Quantity;
 use num_bigint::BigInt;
 use num_integer::Integer;
@@ -223,8 +222,7 @@ fn golden_ratio() -> Expr {
 }
 
 fn log(a: &[Expr]) -> Res<Expr> {
-    let base = canon(&a[1])?;
-    if base.sign()? <= 0 || base.as_num().is_some_and(|q| q.is_one()) {
+    if canon(&a[1])?.sign()? <= 0 || number(&a[1])?.is_some_and(|q| q.is_one()) {
         return Err(Error::Domain("the base of a logarithm has to be positive, and not 1"));
     }
     Ok(Expr::Mul(vec![Expr::call(Func::Ln, a[0].clone()), inverse(&Expr::call(Func::Ln, a[1].clone()))]))
@@ -255,16 +253,6 @@ fn atanh(a: &[Expr]) -> Res<Expr> {
     Ok(Expr::Mul(vec![Expr::Num(ratio(1, 2)), Expr::call(Func::Ln, inside)]))
 }
 
-/// The largest whole number that is no more than x.
-fn floor(x: &Expr) -> Res<BigInt> {
-    let x = canon(x)?;
-    if let Some(q) = x.as_num() {
-        return Ok(q.floor().to_integer());
-    }
-    // Not known to be a whole number, so enough digits should show which two it is between.
-    numeric::floor(&x.to_expr())
-}
-
 fn ceil(x: &Expr) -> Res<BigInt> {
     Ok(-floor(&x.clone().negated())?)
 }
@@ -285,7 +273,7 @@ fn round(a: &[Expr]) -> Res<Expr> {
     let moved = Expr::Add(vec![Expr::Mul(vec![a[0].clone(), Expr::Num(unit.recip())]), Expr::Num(ratio(1, 2))]);
     let mut n = floor(&moved)?;
     // That takes halves up, but those below zero should go down.
-    let half = canon(&moved)?.as_num().is_some_and(|q| q.is_integer());
+    let half = number(&moved)?.is_some_and(|q| q.is_integer());
     if half && !n.is_positive() {
         n -= 1;
     }
@@ -299,7 +287,7 @@ pub(crate) fn remainder(a: &Expr, b: &Expr) -> Res<Expr> {
 }
 
 fn integer(x: &Expr, message: &'static str) -> Res<BigInt> {
-    let n = canon(x)?.as_num().filter(|q| q.is_integer());
+    let n = number(x)?.filter(|q| q.is_integer());
     n.map(|q| q.to_integer()).ok_or(Error::Domain(message))
 }
 

@@ -186,6 +186,36 @@ fn nothing_cancels_with_a_divisor_that_is_zero() {
 }
 
 #[test]
+fn whole_numbers_and_fractions_are_recognised() {
+    // Each Z is zero, without being a part of its own once something is added to it.
+    for z in ["ln(sin(2)) - ln(sin(1)) - ln(2cos(1))", "cbrt(pi^3 + pi^4) - pi cbrt(1 + pi)"] {
+        for (text, want) in [
+            ("floor(Z + 4)", "4"),
+            ("ceil(Z + 4)", "4"),
+            ("floor(Z + 4 - 1e-90)", "3"),
+            ("ceil(Z + 4 + 1e-90)", "5"),
+            ("trunc(Z - 4)", "-4"),
+            ("round(Z - 5/2)", "-3"),
+            ("mod(Z + 6, 3)", "0"),
+            ("gcd(Z + 4, 6)", "2"),
+            ("(Z + 3)!", "6"),
+            ("nCr(Z + 6, 2)", "15"),
+            ("(4 m^2)^(Z + 1/2)", "2 m"),
+            ("5 km^(Z + 2)", "5 km^2"),
+            ("(-8)^(Z + 1/3)", "-2"),
+        ] {
+            let found = evaluate(&text.replace('Z', z), &Vars::new()).unwrap();
+            assert_eq!(found.simplest(), want, "{text} with {z}");
+        }
+        for text in ["log(5, Z + 1)", "atanh(Z + 1)", "(Z + 3 + 1e-90)!"] {
+            let found = evaluate(&text.replace('Z', z), &Vars::new());
+            assert!(matches!(found, Err(Error::Domain(_))), "{text} with {z}: {found:?}");
+        }
+    }
+    check(&[("floor(3 - e^-e^e^3)", "2")]);
+}
+
+#[test]
 fn equal_inputs_give_equal_results() {
     // None of these is zero, but there is something in each that only a proof can cancel.
     check(&[

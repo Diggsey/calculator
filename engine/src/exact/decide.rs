@@ -7,7 +7,7 @@
 use crate::exact::cache::{Cache, cached};
 use crate::exact::canon::{Canon, Res, canon_direct};
 use crate::exact::egraph::Search;
-use crate::exact::expr::{Expr, Func, ratio};
+use crate::exact::expr::{Expr, Func, Q, ratio};
 use crate::numeric::{self, Ball};
 use num_bigint::BigInt;
 use std::collections::BTreeMap;
@@ -52,6 +52,36 @@ pub(crate) fn solve(x: &Expr) -> Res<(Canon, Option<Search>)> {
         asked.extend(found);
     }
     Ok((canon_direct(&x)?, search))
+}
+
+/// The fraction that x is equal to, if it is one.
+pub(crate) fn number(x: &Expr) -> Res<Option<Q>> {
+    let value = canon(x)?;
+    match value.as_num() {
+        Some(q) => Ok(Some(q)),
+        // Digits say which one it could be.
+        None => match numeric::nearby_fraction(&value.to_expr(), MATCHING_BITS) {
+            Some(q) => Ok((compare(x, &q)? == 0).then_some(q)),
+            None => Ok(None),
+        },
+    }
+}
+
+/// The largest whole number that is no more than x.
+pub(crate) fn floor(x: &Expr) -> Res<BigInt> {
+    let value = canon(x)?;
+    if let Some(q) = value.as_num() {
+        return Ok(q.floor().to_integer());
+    }
+    let (least, most) = numeric::floor(&value.to_expr(), MATCHING_BITS)?;
+    // If digits can't tell then it is very close to this, if not equal to it.
+    let below = least != most && compare(x, &Q::from_integer(most.clone()))? < 0;
+    Ok(if below { least } else { most })
+}
+
+/// The sign of x − q.
+fn compare(x: &Expr, q: &Q) -> Res<i32> {
+    canon(&Expr::Add(vec![x.clone(), Expr::Num(-q)]))?.sign()
 }
 
 /// Whether one part of a calculation is equal to something shorter.
@@ -138,10 +168,17 @@ fn zeros(x: &Expr, asked: &[Question], out: &mut Vec<Question>) -> bool {
 }
 
 /// Some functions have a zero that isn't there to see. tan divides by a cosine, and asin and
-/// acos go through √(1 − x²).
+/// acos go through √(1 − x²). Something negative can only be raised to a fraction.
 fn at_an_edge(x: &Expr) -> Option<Question> {
-    let Expr::Call(f, a) = x else { return None };
     let open = |x: &Expr| numeric::sign_within(x, MATCHING_BITS).is_none();
+    let (f, a) = match x {
+        Expr::Call(f, a) => (f, a),
+        Expr::Pow(b, e) if !matches!(**e, Expr::Num(_)) && numeric::sign_within(b, MATCHING_BITS) == Some(-1) => {
+            let fraction = numeric::nearby_fraction(e, MATCHING_BITS)?;
+            return canon_direct(e).is_ok_and(|e| e.as_num().is_none()).then(|| Question::are_equal(e, Expr::Num(fraction)));
+        }
+        _ => return None,
+    };
     match f {
         Func::Tan => {
             let zero = Expr::call(Func::Cos, (**a).clone());
