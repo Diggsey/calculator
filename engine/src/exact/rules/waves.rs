@@ -160,7 +160,7 @@ fn tangent(x: &Canon) -> Option<Expr> {
     } else {
         (sign, call(rest.add(&Canon::num_pi(r))))
     };
-    Some(Expr::Mul(vec![k.scale(&int(sign)).to_expr(), wave]).tidy())
+    Some(Expr::product(vec![k.scale(&int(sign)).to_expr(), wave]).arranged())
 }
 
 /// a·cos(u) + b·sin(u) as a multiple of one cosine, moved round by a fraction of π.
@@ -227,7 +227,7 @@ pub(crate) fn add(a: &Canon, b: &Canon) -> Option<Expr> {
     }
     let sign = [1, -1].into_iter().find(|s| other == size.scale(&int(*s)))?;
     let sum = Canon::term(Q::one(), v).add(&Canon::term(int(sign), w));
-    Some(Expr::Mul(vec![size.to_expr(), trig::sum_to_product(&sum).ok()?.to_expr()]).tidy())
+    Some(Expr::product(vec![size.to_expr(), trig::sum_to_product(&sum).ok()?.to_expr()]).arranged())
 }
 
 /// Two waves of the same angle as one, moved round by a fraction of π.
@@ -266,7 +266,7 @@ fn extend_by(sum: &Canon, next: &Canon) -> Option<Vec<Expr>> {
         let top = trig::product_to_sum(&sum.add(&next).mul(step).ok()?.cancel().ok()?).ok()?;
         let top = if top.0.len() == 1 { top } else { trig::sum_to_product(&top).ok().filter(|x| x.0.len() == 1)? };
         let under = step.pow(&int(-1)).ok()?;
-        Some(Expr::Mul(vec![size.to_expr(), top.mul(&under).ok()?.to_expr()]).tidy())
+        Some(Expr::product(vec![size.to_expr(), top.mul(&under).ok()?.to_expr()]).arranged())
     };
     Some(steps.iter().filter_map(extended).collect())
 }

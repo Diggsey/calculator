@@ -67,10 +67,10 @@ fn rewrite_trig(value: &Canon) -> Vec<Expr> {
         tops.extend(top.factored());
         for top in tops {
             for bottom in &bottoms {
-                out.push(Expr::Mul(vec![top.clone(), bottom.to_expr().powq(int(-1))]).tidy());
+                out.push(Expr::product(vec![top.clone(), bottom.to_expr().powq(int(-1))]).arranged());
                 // Also with each factor under its own power, so they can cancel separately.
                 if let Ok(inverse) = bottom.pow(&int(-1)) {
-                    out.push(Expr::Mul(vec![top.clone(), inverse.to_expr()]).tidy());
+                    out.push(Expr::product(vec![top.clone(), inverse.to_expr()]).arranged());
                 }
             }
         }
@@ -88,7 +88,8 @@ pub(crate) fn search(value: &Canon, typed: &Expr, started: Option<Search>) -> Ve
         return standard_form(value);
     }
     let mut search = started.filter(|_| whole == typed).unwrap_or_else(|| Search::new(whole));
-    let mut found: Vec<Expr> = search.forms().iter().map(Expr::tidy).collect();
+    let mut found: Vec<Expr> = search.forms().iter().map(Expr::arranged).collect();
+    found.retain(Expr::is_worked_out);
     if found.is_empty() || !is_searchable(&standard) {
         // It is too long for the graph, or something went wrong there.
         found.extend(standard_form(value));

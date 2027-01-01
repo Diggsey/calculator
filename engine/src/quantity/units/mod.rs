@@ -318,6 +318,7 @@ impl Unit {
     /// The size of one of these, in base units.
     pub(crate) fn scale(&self) -> Expr {
         let total = |f: &dyn Fn(&Symbol) -> i32| self.0.iter().map(|(s, e)| int(f(s) as i64) * e).sum::<Q>();
+        let power = |x: Expr, e: Q| if e.is_one() { x } else { x.powq(e) };
         let mut number = Q::one();
         let mut rest = vec![];
         let mut include = |x: Q, e: &Q| match e.to_integer().to_i32().filter(|_| e.is_integer()) {
@@ -329,21 +330,18 @@ impl Unit {
         include(int(10), &total(&|s| s.power_of_ten()));
         let pi = total(&|s| s.unit.size.power_of_pi);
         if !pi.is_zero() {
-            rest.push(Expr::Pi.powq(pi));
+            rest.push(power(Expr::Pi, pi));
         }
         let ln_ten = total(&|s| s.unit.size.power_of_ln_ten);
         if !ln_ten.is_zero() {
-            rest.push(Expr::call(Func::Ln, Expr::int(10)).powq(ln_ten));
+            rest.push(power(Expr::call(Func::Ln, Expr::int(10)), ln_ten));
         }
         let ln_two = total(&|s| s.unit.size.power_of_ln_two);
         if !ln_two.is_zero() {
-            rest.push(Expr::call(Func::Ln, Expr::int(2)).powq(ln_two));
-        }
-        if rest.is_empty() {
-            return Expr::Num(number);
+            rest.push(power(Expr::call(Func::Ln, Expr::int(2)), ln_two));
         }
         rest.insert(0, Expr::Num(number));
-        Expr::Mul(rest)
+        Expr::product(rest)
     }
 
     /// The scale this is, if it is for readings.

@@ -49,12 +49,15 @@ pub(crate) fn exact(original: &Expr, value: &Canon, started: Option<Search>) -> 
     if matches!(expanded, Expr::Num(_)) {
         return Ok(Found::Listed(vec![(Form::Simplest, expanded)]));
     }
-    let entered = original.tidy();
+    let entered = original.arranged();
     let mut found = search(value, original, started);
     if let Some(q) = number_among(value, &found) {
         return Ok(Found::Number(q));
     }
-    if !found.contains(&entered) {
+    // Compared by how they are written, as 2π/7 can have either one number in it or two.
+    let typed = entered.to_string();
+    let was_typed = |x: &Expr| x.to_string() == typed;
+    if !found.iter().any(was_typed) && (entered.is_worked_out() || found.is_empty()) {
         found.push(entered.clone());
     }
     // Of those that cost the same, π/2 is better than asin(1), √2·cosh(1/2) than √(1 + cosh(1)),
@@ -62,7 +65,7 @@ pub(crate) fn exact(original: &Expr, value: &Canon, started: Option<Search>) -> 
     found.sort_by_cached_key(|x| (cost(x), x.calls(), shape(x).is_none(), x.brackets(), x.longest_number(), x.to_string()));
     // What was typed is only worth showing if it is the simplest, or is some particular form.
     let simplest = found[0].clone();
-    found.retain(|x| *x != entered || *x == simplest || shape(x) != Some(Form::Compact));
+    found.retain(|x| !was_typed(x) || *x == simplest || shape(x) != Some(Form::Compact));
 
     let mut out: Vec<(Form, Expr)> = vec![];
     let mut shapes = vec![];

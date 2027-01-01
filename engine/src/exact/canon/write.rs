@@ -17,12 +17,9 @@ impl Canon {
             let (q, mut factors, m) = long_power(m, q);
             factors.push(Expr::Num(q));
             factors.extend(m.iter().map(|(a, e)| atom_expr(a, e)));
-            Expr::Mul(factors)
+            Expr::product(factors)
         });
-        match self.0.len() {
-            0 => Expr::int(0),
-            _ => Expr::Add(terms.collect()).tidy(),
-        }
+        Expr::sum(terms).arranged()
     }
 
     /// The same value written as products: with only its common factor pulled out, and
@@ -32,9 +29,9 @@ impl Canon {
             return vec![];
         }
         let (outer, inner) = self.split_common();
-        let mut out = vec![Expr::Mul(vec![outer.to_expr(), inner.to_expr()]).tidy()];
+        let mut out = vec![Expr::product(vec![outer.to_expr(), inner.to_expr()]).arranged()];
         if let Ok(Some(root)) = inner.half_angle_root() {
-            out.push(Expr::Mul(vec![outer.to_expr(), root.square()]).tidy());
+            out.push(Expr::product(vec![outer.to_expr(), root.square()]).arranged());
         }
         if let Ok(Some(factors)) = factorize(self) {
             let mut outer = factors.outer;
@@ -53,7 +50,7 @@ impl Canon {
             }
             for mut factors in [product, halved] {
                 factors.push(outer.to_expr());
-                out.push(Expr::Mul(factors).tidy());
+                out.push(Expr::product(factors).arranged());
             }
         }
         out
@@ -130,5 +127,5 @@ pub(super) fn atom_expr(a: &Atom, e: &Q) -> Expr {
             return base.pow(Canon::term(e.clone(), rest).to_expr());
         }
     };
-    base.powq(e.clone())
+    if e.is_one() { base } else { base.powq(e.clone()) }
 }

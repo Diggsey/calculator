@@ -3,7 +3,7 @@
 use crate::syntax::{Join, Syntax};
 use num_bigint::BigInt;
 use num_rational::BigRational;
-use num_traits::{One, Signed, ToPrimitive, Zero};
+use num_traits::{One, Signed, Zero};
 use std::fmt;
 
 pub(crate) type Q = BigRational;
@@ -132,149 +132,126 @@ impl Expr {
         own + self.children().iter().map(|c| c.number_bits()).sum::<u64>()
     }
 
-    /// Flattens nested sums and products, folds their rational parts, and puts
-    /// terms in display order, so forms that differ only in layout become equal.
-    pub fn tidy(&self) -> Expr {
+    /// False if there is something in it that a rule would have simplified, given the chance:
+    /// 1 + π − 1, x·x, x/x, x^1 or 1/(x/2). It must be arranged.
+    pub fn is_worked_out(&self) -> bool {
+        let differ = |xs: Vec<&[Expr]>| xs.iter().enumerate().all(|(i, x)| !xs[..i].contains(x));
+        let own = match self {
+            Expr::Add(xs) => {
+                // Terms can't differ only in the number in front.
+                let bodies = xs.iter().map(|x| match x {
+                    Expr::Num(_) => &[][..],
+                    Expr::Mul(ys) if matches!(ys[0], Expr::Num(_)) => &ys[1..],
+                    x => std::slice::from_ref(x),
+                });
+                differ(bodies.collect()) && !xs.iter().any(|x| matches!(x, Expr::Num(q) if q.is_zero()))
+            }
+            Expr::Mul(xs) => {
+                // √π/π is fine, rather than having a root below the line.
+                let bases = xs.iter().flat_map(|x| match x {
+                    Expr::Pow(b, e) if matches!(&**e, Expr::Num(q) if q.is_integer()) => match &**b {
+                        Expr::Mul(ys) => ys.iter().collect(),
+                        b => vec![b],
+                    },
+                    x => vec![x],
+                });
+                let bases: Vec<&[Expr]> = bases.filter(|x| !matches!(x, Expr::Num(_))).map(std::slice::from_ref).collect();
+                let numbers: Vec<&Expr> = xs.iter().filter(|x| matches!(x, Expr::Num(_))).collect();
+                let pointless = |x: &Expr| matches!(x, Expr::Num(q) if q.is_zero() || q.is_one());
+                differ(bases) && numbers.len() < 2 && !numbers.into_iter().any(pointless)
+            }
+            Expr::Pow(b, e) => match (&**b, &**e) {
+                (_, Expr::Num(q)) if q.is_one() => false,
+                (Expr::Num(n), _) if n.is_one() => false,
+                // 2/x rather than 1/(x/2)
+                (Expr::Mul(xs), Expr::Num(q)) if q.is_negative() => !matches!(&xs[0], Expr::Num(n) if !n.is_integer()),
+                (Expr::Num(_), Expr::Num(q)) => !q.is_integer() || q.abs() > int(8),
+                _ => true,
+            },
+            _ => true,
+        };
+        own && self.children().into_iter().all(Expr::is_worked_out)
+    }
+
+    /// The sum of these, leaving out any zeros.
+    pub fn sum(xs: impl IntoIterator<Item = Expr>) -> Expr {
+        let mut xs: Vec<Expr> = xs.into_iter().filter(|x| !matches!(x, Expr::Num(q) if q.is_zero())).collect();
+        match xs.len() {
+            0 => Expr::int(0),
+            1 => xs.remove(0),
+            _ => Expr::Add(xs),
+        }
+    }
+
+    /// The product of these, leaving out any ones.
+    pub fn product(xs: impl IntoIterator<Item = Expr>) -> Expr {
+        let mut xs: Vec<Expr> = xs.into_iter().filter(|x| !matches!(x, Expr::Num(q) if q.is_one())).collect();
+        match xs.len() {
+            0 => Expr::int(1),
+            1 => xs.remove(0),
+            _ => Expr::Mul(xs),
+        }
+    }
+
+    /// The same thing laid out for reading: without sums in sums or products in products, and
+    /// with the parts in display order, so that forms which differ only in layout become
+    /// equal. This never works anything out, as that is for the rules to do.
+    pub fn arranged(&self) -> Expr {
         match self {
             Expr::Num(_) | Expr::Pi | Expr::E => self.clone(),
-            Expr::Call(f, a) => Expr::call(*f, a.tidy()),
-            Expr::Pow(a, b) => {
-                let (a, b) = (a.tidy(), b.tidy());
-                match (&a, &b) {
-                    (_, Expr::Num(q)) if q.is_one() => a,
-                    (Expr::Num(n), Expr::Num(q)) if !q.is_integer() => whole_root(n, q).map_or(a.pow(b), Expr::Num),
-                    // Dividing by a number is part of writing a fraction.
-                    (Expr::Num(n), Expr::Num(q)) if *q == int(-1) && !n.is_zero() => Expr::Num(n.recip()),
-                    // 1/(x/2) is 2/x.
-                    (Expr::Mul(xs), Expr::Num(q)) if *q == int(-1) && matches!(&xs[0], Expr::Num(_)) => {
-                        let rest = Expr::Mul(xs[1..].to_vec()).tidy();
-                        Expr::Mul(vec![xs[0].clone().pow(b.clone()), rest.pow(b)]).tidy()
-                    }
-                    _ => a.pow(b),
-                }
-            }
+            Expr::Call(f, a) => Expr::call(*f, a.arranged()),
+            Expr::Pow(a, b) => a.arranged().pow(b.arranged()),
             Expr::Add(xs) => {
-                let mut total = Q::zero();
-                let mut rest = vec![];
-                for x in xs.iter().map(Expr::tidy) {
-                    let parts = match x {
-                        Expr::Add(ys) => ys,
-                        // a − (b + c) reads better as a − b − c.
-                        Expr::Mul(ref ys) => match &ys[..] {
-                            [Expr::Num(q), Expr::Add(zs)] if *q == int(-1) => {
-                                zs.iter().map(|z| z.clone().negated().tidy()).collect()
-                            }
-                            _ => vec![x],
-                        },
-                        _ => vec![x],
-                    };
-                    for p in parts {
-                        if let Expr::Num(q) = p { total += q } else { rest.push(p) }
-                    }
-                }
-                let mut rest = like_terms(rest);
-                if !total.is_zero() || rest.is_empty() {
-                    rest.push(Expr::Num(total));
-                }
-                if rest.len() == 1 {
-                    return rest.remove(0);
-                }
-                rest.sort_by_cached_key(|x| {
+                let mut terms: Vec<Expr> = xs.iter().flat_map(|x| x.arranged().into_terms()).collect();
+                terms.sort_by_cached_key(|x| {
                     let text = x.to_string();
                     (text.starts_with('-'), !matches!(x, Expr::Num(_)), text.chars().count(), text)
                 });
-                Expr::Add(rest)
+                match terms.len() {
+                    0 => Expr::int(0),
+                    1 => terms.remove(0),
+                    _ => Expr::Add(terms),
+                }
             }
             Expr::Mul(xs) => {
-                let mut coef = Q::one();
-                let mut rest = vec![];
-                for x in xs.iter().map(Expr::tidy) {
-                    let parts = if let Expr::Mul(ys) = x { ys } else { vec![x] };
-                    for p in parts {
-                        if let Expr::Num(q) = p { coef *= q } else { rest.push(p) }
-                    }
-                }
-                let mut rest = like_factors(rest, &mut coef);
-                if coef.is_zero() {
-                    return Expr::Num(coef);
-                }
-                rest.sort_by_cached_key(|x| {
+                let factors = xs.iter().map(Expr::arranged).flat_map(|x| if let Expr::Mul(ys) = x { ys } else { vec![x] });
+                let mut factors: Vec<Expr> = factors.collect();
+                factors.sort_by_cached_key(|x| {
                     let text = x.to_string();
-                    (matches!(x, Expr::Add(_)), text.chars().count(), text)
+                    (!matches!(x, Expr::Num(_)), matches!(x, Expr::Add(_)), text.chars().count(), text)
                 });
-                if !coef.is_one() || rest.is_empty() {
-                    rest.insert(0, Expr::Num(coef));
+                match factors.len() {
+                    0 => Expr::int(1),
+                    1 => factors.remove(0),
+                    _ => Expr::Mul(factors),
                 }
-                if rest.len() == 1 { rest.remove(0) } else { Expr::Mul(rest) }
             }
         }
     }
-}
 
-/// n^q, if n is a small number whose root is exact, as in √9.
-fn whole_root(n: &Q, q: &Q) -> Option<Q> {
-    let (k, power) = (q.denom().to_u32()?, q.numer().to_i32().filter(|p| p.abs() <= 8)?);
-    if !n.is_positive() || n.numer().bits().max(n.denom().bits()) > 64 {
-        return None;
+    /// What this adds up. a − (b + c) reads better as a − b − c.
+    fn into_terms(self) -> Vec<Expr> {
+        match self {
+            Expr::Add(xs) => xs,
+            Expr::Mul(xs) if matches!(&xs[..], [Expr::Num(q), Expr::Add(_)] if *q == int(-1)) => {
+                xs[1].children().into_iter().flat_map(|x| x.with_sign_flipped().into_terms()).collect()
+            }
+            x => vec![x],
+        }
     }
-    let root = Q::new(n.numer().nth_root(k), n.denom().nth_root(k));
-    (root.pow(k as i32) == *n).then(|| root.pow(power))
-}
 
-/// Merges terms that differ only in their coefficient. They must be tidy already.
-fn like_terms(terms: Vec<Expr>) -> Vec<Expr> {
-    let mut seen: Vec<(Expr, Q)> = vec![];
-    for t in terms {
-        let (body, q) = match &t {
+    /// −x, by changing the sign that is in front. It must be arranged, and stays so.
+    fn with_sign_flipped(&self) -> Expr {
+        let (number, rest) = match self {
+            Expr::Num(q) => return Expr::Num(-q),
             Expr::Mul(xs) => match &xs[0] {
-                Expr::Num(q) if xs.len() == 2 => (xs[1].clone(), q.clone()),
-                Expr::Num(q) => (Expr::Mul(xs[1..].to_vec()), q.clone()),
-                _ => (t, Q::one()),
+                Expr::Num(q) => (-q, &xs[1..]),
+                _ => (int(-1), &xs[..]),
             },
-            _ => (t, Q::one()),
+            x => (int(-1), std::slice::from_ref(x)),
         };
-        match seen.iter_mut().find(|(b, _)| *b == body) {
-            Some((_, total)) => *total += q,
-            None => seen.push((body, q)),
-        }
+        Expr::product([Expr::Num(number)].into_iter().chain(rest.iter().cloned()))
     }
-    let kept = seen.into_iter().filter(|(_, q)| !q.is_zero());
-    kept.map(|(b, q)| if q.is_one() { b } else { Expr::Mul(vec![Expr::Num(q), b]).tidy() }).collect()
-}
-
-/// Merges powers of the same base. Any that come to plain numbers go into `coef`.
-fn like_factors(factors: Vec<Expr>, coef: &mut Q) -> Vec<Expr> {
-    let mut seen: Vec<(Expr, Q, Vec<Expr>)> = vec![];
-    for f in factors {
-        let (base, e) = match &f {
-            Expr::Pow(b, e) => match &**e {
-                Expr::Num(q) => ((**b).clone(), q.clone()),
-                _ => (f.clone(), Q::one()),
-            },
-            _ => (f.clone(), Q::one()),
-        };
-        match seen.iter_mut().find(|(b, ..)| *b == base) {
-            Some((_, total, parts)) => {
-                *total += e;
-                parts.push(f);
-            }
-            None => seen.push((base, e, vec![f])),
-        }
-    }
-    let mut out = vec![];
-    for (base, e, parts) in seen {
-        // √π/π is kept, rather than having a root in the denominator.
-        if parts.len() == 1 || (e.is_negative() && !e.is_integer()) {
-            out.extend(parts);
-        } else if !e.is_zero() {
-            match base.powq(e).tidy() {
-                Expr::Num(q) => *coef *= q,
-                Expr::Mul(xs) => out.extend(xs),
-                x => out.push(x),
-            }
-        }
-    }
-    out
 }
 
 /// How tightly something written holds together.
@@ -390,5 +367,30 @@ impl Expr {
 impl fmt::Display for Expr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.syntax())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arranging_only_changes_the_layout() {
+        let (pi, e, two) = (Expr::Pi, Expr::E, Expr::int(2));
+        let nested = Expr::Add(vec![pi.clone(), Expr::Add(vec![e.clone(), two.clone()]).negated()]);
+        assert_eq!(nested.arranged().to_string(), "π - 2 - e");
+        for (x, text) in [
+            (Expr::Add(vec![pi.clone(), pi.clone()]), "π + π"),
+            (Expr::Mul(vec![pi.clone(), pi.clone()]), "π·π"),
+            (Expr::Mul(vec![pi.clone(), pi.clone().powq(int(-1))]), "π/π"),
+            (Expr::Mul(vec![two.clone(), Expr::Mul(vec![two.clone(), pi.clone()])]), "4π"),
+            (Expr::Add(vec![two.clone(), pi.clone(), two.clone().negated()]), "2 + π - 2"),
+        ] {
+            assert_eq!(x.arranged().to_string(), text);
+            assert!(!x.arranged().is_worked_out(), "{text}");
+        }
+        for x in [nested, Expr::Mul(vec![pi.clone().powq(ratio(1, 2)), pi.powq(int(-1))]), e.powq(int(2))] {
+            assert!(x.arranged().is_worked_out(), "{x}");
+        }
     }
 }

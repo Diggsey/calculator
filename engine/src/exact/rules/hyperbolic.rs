@@ -34,7 +34,7 @@ fn pair(a: (&Mono, &Q), b: (&Mono, &Q)) -> Option<(Mono, Expr)> {
 /// The sum of two terms as a multiple of one hyperbolic function.
 pub(crate) fn add(a: &Canon, b: &Canon) -> Option<Expr> {
     let (middle, call) = pair(a.only_term()?, b.only_term()?)?;
-    Some(Expr::Mul(vec![call, Canon::term(Q::one(), middle).to_expr()]).tidy())
+    Some(Expr::product(vec![call, Canon::term(Q::one(), middle).to_expr()]).arranged())
 }
 
 /// One sum of two terms over another, as a multiple of a tanh.
@@ -61,5 +61,5 @@ pub(crate) fn divide(a: &Canon, b: &Canon) -> Option<Expr> {
         (Func::Cosh, Func::Sinh) => tanh.powq(int(-1)),
         _ => return None,
     };
-    Some(Expr::Mul(vec![Canon::term(j / k, merge(&top, &bottom, -1)).to_expr(), call]).tidy())
+    Some(Expr::product(vec![Canon::term(j / k, merge(&top, &bottom, -1)).to_expr(), call]).arranged())
 }

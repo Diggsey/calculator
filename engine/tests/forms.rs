@@ -125,6 +125,10 @@ fn simpler_forms() {
         // What was typed can be built on, and not only its standard form.
         ("pi + ln(2) + e + ln(5) + sinh(1)", "e + π + ln(10) + sinh(1)"),
         ("(sin(1) + tan(1))/(e^2/sin(1))", "sin(1)·(sin(1) + tan(1))/e^2"),
+        // Nothing but the rules simplifies these.
+        ("sin(4)*sin(4) + pi", "π + sin(4)^2"),
+        ("(pi - 4)^3/(pi - 4) + e", "e + (π - 4)^2"),
+        ("e + e + ln(2)/(-pi)", "2·e - ln(2)/π"),
         // These take rules from both Rust and egglog, more than once each.
         ("sqrt(e - cosh(1))", "√sinh(1)"),
         ("sin(1)^2 + sin(2)*sinh(1) - sin(2)", "sin(1)^2 + sin(2)·(sinh(1) - 1)"),

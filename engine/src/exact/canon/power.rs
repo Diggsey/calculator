@@ -414,7 +414,7 @@ impl Canon {
             let factors = m.iter().map(|(a, e)| atom_expr(a, &(e * int(2))));
             factors.chain([Expr::Num(q * q)]).collect::<Vec<_>>()
         });
-        Expr::Mul(parts.collect()).tidy()
+        Expr::product(parts).arranged()
     }
 
     /// √(1 ± sin 2a) = |sin a ± cos a|, when this is a multiple of such a root.
@@ -434,7 +434,7 @@ impl Canon {
         let root = half.sin().ok()?.add(&half.cos().ok()?.scale(sign)).size().ok()?;
         let mut rest = m.clone();
         rest.remove(atom);
-        Some(Expr::Mul(vec![Canon::term(q.clone(), rest).to_expr(), root.to_expr()]).tidy())
+        Some(Expr::product(vec![Canon::term(q.clone(), rest).to_expr(), root.to_expr()]).arranged())
     }
 
     /// Finds r with r^k = self a term at a time, largest first, as in long division.

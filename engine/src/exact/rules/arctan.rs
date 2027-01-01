@@ -285,7 +285,7 @@ fn single_calls(x: &Canon) -> Vec<Expr> {
     let (r, rest) = rest.split_pi();
     if r.is_zero() && rest.0.is_empty() && numeric::sign_within(&x.to_expr(), 256) == Some(-1) {
         // −asin(1/3) rather than asin(−1/3)
-        return single_calls(&x.neg()).into_iter().map(|c| c.negated().tidy()).collect();
+        return single_calls(&x.neg()).into_iter().map(|c| c.negated().arranged()).collect();
     }
     let angle = x.sub(&rest);
     // Whether the angle lies strictly between two multiples of π.
@@ -306,7 +306,7 @@ fn single_calls(x: &Canon) -> Vec<Expr> {
     if between(int(0), int(1)) {
         calls.push(Expr::call(Func::Acos, cos.to_expr()));
     }
-    calls.into_iter().map(|c| Expr::Add(vec![c, rest.to_expr()]).tidy()).collect()
+    calls.into_iter().map(|c| Expr::sum(vec![c, rest.to_expr()]).arranged()).collect()
 }
 
 /// Whether x is a multiple of an arctangent or of π.

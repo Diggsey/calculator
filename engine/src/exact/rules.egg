@@ -57,6 +57,9 @@
       ((union e (Add (multiset-insert r f)))) :ruleset forms)
 (rule ((= e (Mul m)) (= f (Mul k)) (> (multiset-length m) (multiset-length k)) (> (multiset-length k) 1) (= r (multiset-subtract m k)))
       ((union e (Mul (multiset-insert r f)))) :ruleset forms)
+; Nothing at all, which can be left after taking something out.
+(rule ((= e (Add m)) (= 0 (multiset-length m))) ((union e (Num (bigrat (bigint 0) (bigint 1))))) :ruleset forms)
+(rule ((= e (Mul m)) (= 0 (multiset-length m))) ((union e (Num (bigrat (bigint 1) (bigint 1))))) :ruleset forms)
 ; A single part.
 (rule ((= e (Add m)) (= 1 (multiset-length m)) (Part m x)) ((union e x) (subsume (Add m))) :ruleset forms)
 (rule ((= e (Mul m)) (= 1 (multiset-length m)) (Part m x)) ((union e x) (subsume (Mul m))) :ruleset forms)
@@ -82,6 +85,16 @@
       ((union e (Add (multiset-insert s (Mul (multiset-of x (Add (multiset-of (Num (bigrat (bigint 1) (bigint 1))) (Mul q))))))))) :ruleset forms)
 (rule ((= e (Add m)) (Part m x) (= r (multiset-remove m x)) (= s (multiset-remove r x)))
       ((union e (Add (multiset-insert s (Mul (multiset-of (Num (bigrat (bigint 2) (bigint 1))) x)))))) :ruleset forms)
+
+; Whole powers of anything can be joined, as long as nothing is divided by zero.
+(rule ((= e (Mul m)) (Part m x) (= r (multiset-remove m x)) (= s (multiset-remove r x)))
+      ((union e (Mul (multiset-insert s (PowQ x (bigrat (bigint 2) (bigint 1))))))) :ruleset forms)
+(rule ((= e (Mul m)) (Part m a) (= r (multiset-remove m a)) (Part m y) (= y (PowQ a q)) (= q (floor q)) (= s (multiset-remove r y)) (NonZero a))
+      ((union e (Mul (multiset-insert s (PowQ a (+ q (bigrat (bigint 1) (bigint 1)))))))) :ruleset forms)
+(rule ((= e (Mul m)) (Part m x) (= x (PowQ a p)) (= p (floor p)) (= r (multiset-remove m x)) (Part m y) (= y (PowQ a q)) (= q (floor q)) (= s (multiset-remove r y)) (NonZero a))
+      ((union e (Mul (multiset-insert s (PowQ a (+ p q)))))) :ruleset forms)
+(rule ((= e (PowQ x q)) (= q (floor q)) (= x (PowQ a p)) (= p (floor p)) (NonZero a))
+      ((union e (PowQ a (* p q)))) :ruleset forms)
 
 ; Splitting or joining a fractional power is only valid for positive bases.
 (rule ((= e (Mul m)) (Part m x) (= x (PowQ a q)) (= r (multiset-remove m x)) (Part m y) (= y (PowQ b q)) (= s (multiset-remove r y)) (Pos a) (Pos b))

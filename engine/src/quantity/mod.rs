@@ -42,7 +42,7 @@ fn error<T>(message: String) -> Res<T> {
 
 /// Multiplies by a scale, leaving out a factor of 1.
 fn scaled(x: Expr, scale: Expr) -> Expr {
-    if scale == Expr::int(1) { x } else { Expr::Mul(vec![x, scale]) }
+    Expr::product([x, scale])
 }
 
 impl Quantity {
@@ -87,13 +87,17 @@ impl Quantity {
 
     /// How many of `unit` this is.
     pub(crate) fn number(&self, unit: &Unit) -> Expr {
-        let number = match unit.scale() {
-            Expr::Num(q) => scaled(self.value.clone(), Expr::Num(q.recip())),
-            scale => scaled(self.value.clone(), scale.powq(int(-1))),
+        // What was given in this unit is what was typed, rather than that multiplied by the
+        // scale and divided by it again.
+        let number = match (&self.value, unit.scale()) {
+            (Expr::Mul(xs), scale) if matches!(&xs[..], [_, by] if *by == scale) => xs[0].clone(),
+            (x, Expr::Num(q)) => scaled(x.clone(), Expr::Num(q.recip())),
+            (x, scale) => scaled(x.clone(), scale.powq(int(-1))),
         };
-        match unit.start().filter(|s| !s.is_zero()) {
-            Some(start) => Expr::Add(vec![number, Expr::Num(-start)]),
-            None => number,
+        match (number, unit.start().filter(|s| !s.is_zero())) {
+            (number, None) => number,
+            (Expr::Add(xs), Some(start)) if matches!(&xs[..], [_, Expr::Num(by)] if *by == start) => xs[0].clone(),
+            (number, Some(start)) => Expr::Add(vec![number, Expr::Num(-start)]),
         }
     }
 
@@ -103,7 +107,7 @@ impl Quantity {
         let matching = self.unit.dimension() == self.dimension;
         let unit = if matching { self.unit.clone() } else { self.dimension.base_unit() };
         // As it was written, rather than in the standard form.
-        let number = self.number(&unit).tidy();
+        let number = self.number(&unit).arranged();
         Ok([number.to_string(), unit.to_string(), self.kind.unwrap_or_default().into()])
     }
 

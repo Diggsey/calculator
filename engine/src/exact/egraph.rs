@@ -149,6 +149,8 @@ struct Cheapest<'a> {
     /// What can be written as 1 over something.
     reciprocals: HashSet<Value>,
     roots: HashSet<Value>,
+    /// What can be written as a product with a negative number in it.
+    negated: HashSet<Value>,
     costs: HashMap<Value, u64>,
     nodes: HashMap<Value, &'a Node>,
 }
@@ -166,7 +168,11 @@ impl<'a> Cheapest<'a> {
         let not_nested = writable(nodes, |node| !matches!(node, Node::PowQ(a, q) if !q.is_integer() && numbers.contains_key(a)));
         let classes =
             |matches: fn(&Node) -> bool| nodes.iter().filter(|(_, node)| matches(node)).map(|(class, _)| *class).collect();
+        let is_negative = |x: &Value| numbers.get(x).is_some_and(|q| q.is_negative());
+        let is_negated = |node: &Node| matches!(node, Node::Mul(_, xs) if xs.iter().any(is_negative));
+        let negated = nodes.iter().filter(|(_, node)| is_negated(node)).map(|(class, _)| *class).collect();
         let mut found = Cheapest {
+            negated,
             numbers,
             rootless,
             not_nested,
@@ -182,6 +188,10 @@ impl<'a> Cheapest<'a> {
         while changed {
             changed = false;
             for (class, node) in nodes {
+                // What comes to a plain number is always written as one.
+                if found.numbers.contains_key(class) && !matches!(node, Node::Num(_)) {
+                    continue;
+                }
                 let Some(cost) = found.cost(node) else { continue };
                 if found.costs.get(class).is_none_or(|least| cost < *least) {
                     found.costs.insert(*class, cost);
@@ -192,7 +202,8 @@ impl<'a> Cheapest<'a> {
         // Of those that cost the same, the first is used. That puts sums before products, so
         // 1 + π/4 rather than (4 + π)/4.
         for (class, node) in nodes {
-            if found.cost(node).is_some_and(|cost| cost == found.costs[class]) {
+            let skipped = found.numbers.contains_key(class) && !matches!(node, Node::Num(_));
+            if !skipped && found.cost(node).is_some_and(|cost| cost == found.costs[class]) {
                 found.nodes.entry(*class).or_insert(node);
             }
         }
@@ -218,6 +229,7 @@ impl<'a> Cheapest<'a> {
                     None if !q.is_integer() && self.reciprocals.contains(a) => 5,
                     None if q.is_integer() && q.is_negative() && !self.rootless.contains(a) => 5,
                     None if q.is_integer() && self.roots.contains(a) => 1,
+                    None if q.is_negative() && self.negated.contains(a) => 1,
                     _ => 0,
                 };
                 exponent_cost(q) + awkward
@@ -230,10 +242,10 @@ impl<'a> Cheapest<'a> {
             Node::Long(x) => cost(&x.to_expr()),
             // One that only has one part has to cost more than that part.
             Node::Add(_, xs) | Node::Mul(_, xs) if xs.len() < 2 => 1,
-            Node::Add(_, xs) => xs.len() as u64 - 1,
+            Node::Add(_, xs) => xs.len() as u64 - 1 + has_repeats(xs) as u64,
             Node::Mul(_, xs) => {
                 let sign_or_divisor = |x| self.numbers.get(x).is_some_and(|q| q.numer().abs().is_one() && **q != Q::one());
-                xs.len() as u64 - 1 - xs.iter().any(sign_or_divisor) as u64
+                xs.len() as u64 - 1 - xs.iter().any(sign_or_divisor) as u64 + has_repeats(xs) as u64
             }
         }
     }
@@ -457,11 +469,16 @@ fn is_times_e(x: &Expr) -> bool {
     }
 }
 
+/// Whether two of these are the same, as 2π is better than π + π.
+fn has_repeats<T: PartialEq>(xs: &[T]) -> bool {
+    xs.iter().enumerate().any(|(i, x)| xs[..i].contains(x))
+}
+
 /// What "simplest" means: few symbols, short integers, no roots in denominators. This is
 /// on the same scale as `Cheapest::own_cost`, plus penalties that need to see more than one
 /// node at a time.
 pub(crate) fn cost(x: &Expr) -> u64 {
-    let below = |xs: &[Expr]| xs.iter().map(cost).sum::<u64>() + xs.len() as u64 - 1;
+    let below = |xs: &[Expr]| xs.iter().map(cost).sum::<u64>() + xs.len() as u64 - 1 + has_repeats(xs) as u64;
     match x {
         Expr::Num(q) => digits(q),
         Expr::Pi | Expr::E => 1,
@@ -493,6 +510,12 @@ pub(crate) fn cost(x: &Expr) -> u64 {
                 let awkward = match () {
                     _ if below_the_line || reducible || of_reciprocal => 5,
                     _ if of_root => 1,
+                    // −x/π rather than x/(−π)
+                    _ if q.is_negative()
+                        && matches!(&**b, Expr::Mul(xs) if matches!(&xs[0], Expr::Num(q) if q.is_negative())) =>
+                    {
+                        1
+                    }
                     _ => 0,
                 };
                 cost(b) + exponent_cost(q) + awkward + nested
@@ -952,7 +975,7 @@ fn prepare(graph: &mut FullState, whole: &Expr, goals: &mut Vec<Expr>, done: &mu
             // There is no use in working this out until what it depends on is settled.
             continue;
         }
-        let x = cheapest.write(node).tidy();
+        let x = cheapest.write(node).arranged();
         let fits = is_searchable(&x) || matches!(node, Node::Long(_));
         // Dividing by something that might be zero would take a long time to fail.
         let work_out = |x: &Expr| numeric::real(x, MATCHING_BITS).and_then(|_| canon_direct(x).ok());
@@ -1023,7 +1046,7 @@ mod tests {
         let others = [half.clone(), Expr::E, Expr::Pi.powq(ratio(1, 3)), Expr::E.pow(Expr::Pi), Expr::Add(vec![Expr::Pi, half])];
         for x in calls.into_iter().chain(others) {
             let found = Search::new(&x).forms();
-            assert!(found.iter().any(|y| y.tidy() == x.tidy()), "{x}: {found:?}");
+            assert!(found.iter().any(|y| y.arranged() == x.arranged()), "{x}: {found:?}");
         }
     }
 }
