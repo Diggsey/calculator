@@ -6,7 +6,7 @@ use crate::exact::expr::{Expr, Func, Q};
 use egglog::ast::Literal;
 use egglog::extract::{CostModel, Extractor};
 use egglog::sort::Q as EggQ;
-use egglog::{ArcSort, EGraph, Enode, Function, Term, TermDag, TermId, Value};
+use egglog::{ArcSort, Core, EGraph, Enode, FullState, Function, RawValues, Term, TermDag, TermId, Value, Write};
 use num_traits::{One, Signed, ToPrimitive};
 
 const RULES: &str = include_str!("rules.egg");
@@ -50,28 +50,56 @@ impl CostModel<u64> for Simplest {
     }
 }
 
-fn rational(q: &Q) -> String {
-    format!("(bigrat (from-string \"{}\") (from-string \"{}\"))", q.numer(), q.denom())
+/// Adds `x` to the graph, or finds it there, and returns the class it is in.
+fn insert(graph: &mut FullState, x: &Expr) -> Result<Value, egglog::Error> {
+    match x {
+        Expr::Num(q) => {
+            let q = graph.base_to_value(EggQ::new(q.clone()));
+            graph.add("Num", (q,))
+        }
+        Expr::Pi => graph.add("Pi", RawValues(vec![])),
+        Expr::E => graph.add("Euler", RawValues(vec![])),
+        Expr::Add(xs) => insert_chain(graph, "Add", xs),
+        Expr::Mul(xs) => insert_chain(graph, "Mul", xs),
+        Expr::Pow(b, e) => {
+            let b = insert(graph, b)?;
+            match &**e {
+                Expr::Num(q) => {
+                    let q = graph.base_to_value(EggQ::new(q.clone()));
+                    graph.add("PowQ", (b, q))
+                }
+                _ => {
+                    let e = insert(graph, e)?;
+                    graph.add("Pow", (b, e))
+                }
+            }
+        }
+        Expr::Call(f, a) => {
+            let a = insert(graph, a)?;
+            graph.add(f.head(), (a,))
+        }
+    }
 }
 
-fn to_egg(x: &Expr) -> String {
-    let chain = |op: &str, xs: &[Expr]| {
-        let mut it = xs.iter().rev().map(to_egg);
-        let last = it.next().expect("sums and products are never empty");
-        it.fold(last, |acc, x| format!("({op} {x} {acc})"))
-    };
-    match x {
-        Expr::Num(q) => format!("(Num {})", rational(q)),
-        Expr::Pi => "(Pi)".into(),
-        Expr::E => "(Euler)".into(),
-        Expr::Add(xs) => chain("Add", xs),
-        Expr::Mul(xs) => chain("Mul", xs),
-        Expr::Pow(b, e) => match &**e {
-            Expr::Num(q) => format!("(PowQ {} {})", to_egg(b), rational(q)),
-            _ => format!("(Pow {} {})", to_egg(b), to_egg(e)),
-        },
-        Expr::Call(f, a) => format!("({} {})", f.head(), to_egg(a)),
+/// Sums and products take two things at a time in the graph, so a + b + c is a + (b + c).
+fn insert_chain(graph: &mut FullState, head: &str, xs: &[Expr]) -> Result<Value, egglog::Error> {
+    let (last, rest) = xs.split_last().expect("sums and products are never empty");
+    let mut chain = insert(graph, last)?;
+    for x in rest.iter().rev() {
+        let x = insert(graph, x)?;
+        chain = graph.add(head, (x, chain))?;
     }
+    Ok(chain)
+}
+
+/// Adds expressions that are all equal, in one class.
+fn insert_equal(graph: &mut FullState, equal: &[Expr]) -> Result<(), egglog::Error> {
+    let first = insert(graph, &equal[0])?;
+    for other in &equal[1..] {
+        let other = insert(graph, other)?;
+        graph.union(first, other)?;
+    }
+    Ok(())
 }
 
 fn read_rational(dag: &TermDag, id: TermId) -> Option<Q> {
@@ -210,20 +238,17 @@ fn search(seeds: &[Expr], parts: &[Vec<Expr>], positive: &[Expr]) -> Result<Vec<
     // prepared one gives errors when two searches run at once.
     let mut eg = EGraph::default();
     eg.parse_and_run_program(None, RULES)?;
-    let mut program = format!("(let root {})\n", to_egg(&seeds[0]));
-    for seed in &seeds[1..] {
-        program += &format!("(union root {})\n", to_egg(seed));
-    }
-    for equal in parts {
-        let first = to_egg(&equal[0]);
-        for other in &equal[1..] {
-            program += &format!("(union {first} {})\n", to_egg(other));
+    eg.update(|mut graph| {
+        insert_equal(&mut graph, seeds)?;
+        for equal in parts {
+            insert_equal(&mut graph, equal)?;
         }
-    }
-    for p in positive {
-        program += &format!("(Pos {})\n", to_egg(p));
-    }
-    eg.parse_and_run_program(None, &program)?;
+        for p in positive {
+            let p = insert(&mut graph, p)?;
+            graph.add("Pos", (p,))?;
+        }
+        Ok(())
+    })?;
 
     for _ in 0..MAX_STEPS {
         let before = eg.num_tuples();
@@ -237,7 +262,9 @@ fn search(seeds: &[Expr], parts: &[Vec<Expr>], positive: &[Expr]) -> Result<Vec<
         }
     }
 
-    let (sort, root) = eg.eval_expr(&egglog::prelude::exprs::var("root"))?;
+    // Looked up again because joining classes can change which value stands for them.
+    let root = eg.update(|mut graph| insert(&mut graph, &seeds[0]))?;
+    let sort = eg.get_sort_by_name("E").expect("rules.egg declares it").clone();
     let extractor = Extractor::compute_costs_from_rootsorts(Some(vec![sort]), &eg, Simplest);
     let mut dag = TermDag::default();
     let variants = extractor.extract_variants(&eg, &mut dag, root, VARIANTS);
