@@ -122,6 +122,8 @@ fn simpler_forms() {
         ("sqrt(10 + 2sqrt(6) + 2sqrt(10) + 2sqrt(15))", "√2 + √3 + √5"),
         ("1/(pi + 1) + 1/(pi - 1)", "2π/(π^2 - 1)"),
         ("1/(sqrt(pi) + 1) + 1/(sqrt(pi) - 1)", "2√π/(π - 1)"),
+        // A common factor in part of a long sum.
+        ("2 + sqrt(3) + cos(2)/2 - tan(1) - tan(1)cosh(1)", "2 + √3 + cos(2)/2 - tan(1)·(1 + cosh(1))"),
         ("pi/(pi + 1) + 1/(pi + 1)", "1"),
         ("(1 - cos(1))/sin(1)", "tan(1/2)"),
         ("sin(1)/(1 + cos(1))", "tan(1/2)"),

@@ -1,64 +1,95 @@
 ; An expression only reaches this file after the exact core has proved that every
 ; divisor is nonzero and every logarithm's argument is positive, so an existing
 ; negative power is itself evidence that its base is nonzero.
-(datatype E
-  (Num BigRat)
-  (Pi)
-  (Euler)
-  (Add E E)
-  (Mul E E)
-  (PowQ E BigRat)
-  (Pow E E)
-  (Ln E)
-  (Sin E)
-  (Cos E)
-  (Tan E)
-  (Asin E)
-  (Acos E)
-  (Atan E)
-  (Sinh E)
-  (Cosh E)
-  (Tanh E))
+;
+; Sums and products hold all of their parts in no particular order, so no rules are
+; needed for reordering or regrouping.
+(datatype*
+  (E
+    (Num BigRat)
+    (Pi)
+    (Euler)
+    (Add Es)
+    (Mul Es)
+    (PowQ E BigRat)
+    (Pow E E)
+    (Ln E)
+    (Sin E)
+    (Cos E)
+    (Tan E)
+    (Asin E)
+    (Acos E)
+    (Atan E)
+    (Sinh E)
+    (Cosh E)
+    (Tanh E))
+  (sort Es (MultiSet E)))
+(sort Groups (MultiSet Es))
+(sort WithPart (UnstableFn (E) Es))
+(sort Joined (UnstableFn (Es) E))
 
-; Strictly positive. Seeded with what interval arithmetic proved, and extended here.
+; These are kept up to date from Rust, between steps.
+; Strictly positive, starting from what interval arithmetic proved.
 (relation Pos (E))
+; Each part of a sum or product.
+(relation Part (Es E))
 
 (ruleset forms)
 
-(rule ((= e (Num q)) (> q (bigrat (bigint 0) (bigint 1)))) ((Pos e)) :ruleset forms)
-(rule ((= e (Pi))) ((Pos e)) :ruleset forms)
-(rule ((= e (Euler))) ((Pos e)) :ruleset forms)
-(rule ((= e (Add a b)) (Pos a) (Pos b)) ((Pos e)) :ruleset forms)
-(rule ((= e (Mul a b)) (Pos a) (Pos b)) ((Pos e)) :ruleset forms)
-(rule ((= e (PowQ a q)) (Pos a)) ((Pos e)) :ruleset forms)
-(rule ((= e (Pow a b)) (Pos a)) ((Pos e)) :ruleset forms)
+; A part that is a sum within a sum, or a product within a product.
+(rule ((= e (Add m)) (Part m x) (= x (Add k)) (= r (multiset-remove m x)))
+      ((union e (Add (multiset-sum r k)))) :ruleset forms)
+(rule ((= e (Mul m)) (Part m x) (= x (Mul k)) (= r (multiset-remove m x)))
+      ((union e (Mul (multiset-sum r k)))) :ruleset forms)
+; A group of parts that can be written in some other way.
+(rule ((= e (Add m)) (= f (Add k)) (> (multiset-length m) (multiset-length k)) (> (multiset-length k) 1) (= r (multiset-subtract m k)))
+      ((union e (Add (multiset-insert r f)))) :ruleset forms)
+(rule ((= e (Mul m)) (= f (Mul k)) (> (multiset-length m) (multiset-length k)) (> (multiset-length k) 1) (= r (multiset-subtract m k)))
+      ((union e (Mul (multiset-insert r f)))) :ruleset forms)
+; A single part.
+(rule ((= e (Add m)) (= 1 (multiset-length m)) (Part m x)) ((union e x) (subsume (Add m))) :ruleset forms)
+(rule ((= e (Mul m)) (= 1 (multiset-length m)) (Part m x)) ((union e x) (subsume (Mul m))) :ruleset forms)
 
-(rewrite (Add a b) (Add b a) :ruleset forms)
-(rewrite (Mul a b) (Mul b a) :ruleset forms)
-(birewrite (Add (Add a b) c) (Add a (Add b c)) :ruleset forms)
-(birewrite (Mul (Mul a b) c) (Mul a (Mul b c)) :ruleset forms)
+; Arithmetic.
+(rule ((= e (Add m)) (Part m x) (= x (Num a)) (= r (multiset-remove m x)) (= a (bigrat (bigint 0) (bigint 1))) (> (multiset-length r) 0))
+      ((union e (Add r)) (subsume (Add m))) :ruleset forms)
+(rule ((= e (Mul m)) (Part m x) (= x (Num a)) (= r (multiset-remove m x)) (= a (bigrat (bigint 1) (bigint 1))) (> (multiset-length r) 0))
+      ((union e (Mul r)) (subsume (Mul m))) :ruleset forms)
+(rule ((= e (Add m)) (Part m x) (= x (Num a)) (= r (multiset-remove m x)) (Part m y) (= y (Num b)) (= s (multiset-remove r y)))
+      ((union e (Add (multiset-insert s (Num (+ a b))))) (subsume (Add m))) :ruleset forms)
+(rule ((= e (Mul m)) (Part m x) (= x (Num a)) (= r (multiset-remove m x)) (Part m y) (= y (Num b)) (= s (multiset-remove r y)))
+      ((union e (Mul (multiset-insert s (Num (* a b))))) (subsume (Mul m))) :ruleset forms)
 
-(rewrite (Add (Num a) (Num b)) (Num (+ a b)) :ruleset forms)
-(rewrite (Mul (Num a) (Num b)) (Num (* a b)) :ruleset forms)
-(rule ((= e (Add (Num z) a)) (= z (bigrat (bigint 0) (bigint 1)))) ((union e a)) :ruleset forms)
-(rule ((= e (Mul (Num o) a)) (= o (bigrat (bigint 1) (bigint 1)))) ((union e a)) :ruleset forms)
-
-(birewrite (Mul a (Add b c)) (Add (Mul a b) (Mul a c)) :ruleset forms)
-(rewrite (Add a (Mul a c)) (Mul a (Add (Num (bigrat (bigint 1) (bigint 1))) c)) :ruleset forms)
-
-(rewrite (Add a a) (Mul (Num (bigrat (bigint 2) (bigint 1))) a) :ruleset forms)
+; Multiplying out.
+(rule ((= e (Mul m)) (Part m x) (= x (Add k)) (= r (multiset-remove m x)) (> (multiset-length r) 0))
+      ((union e (Add (unstable-multiset-map (unstable-fn "Mul") (unstable-multiset-map (unstable-fn "multiset-insert" r) k))))) :ruleset forms)
+; Taking out everything that two parts have in common.
+(rule ((= e (Add m)) (Part m x) (= x (Mul a)) (= r (multiset-remove m x)) (Part m y) (= y (Mul b)) (= s (multiset-remove r y))
+       (= c (multiset-intersection a b)) (> (multiset-length c) 0) (= p (multiset-subtract a c)) (= q (multiset-subtract b c)))
+      ((union e (Add (multiset-insert s (Mul (multiset-insert c (Add (multiset-of (Mul p) (Mul q))))))))) :ruleset forms)
+(rule ((= e (Add m)) (Part m x) (= r (multiset-remove m x)) (Part m y) (= y (Mul b)) (= s (multiset-remove r y)) (= q (multiset-remove b x)))
+      ((union e (Add (multiset-insert s (Mul (multiset-of x (Add (multiset-of (Num (bigrat (bigint 1) (bigint 1))) (Mul q))))))))) :ruleset forms)
+(rule ((= e (Add m)) (Part m x) (= r (multiset-remove m x)) (= s (multiset-remove r x)))
+      ((union e (Add (multiset-insert s (Mul (multiset-of (Num (bigrat (bigint 2) (bigint 1))) x)))))) :ruleset forms)
 
 ; Splitting or joining a fractional power is only valid for positive bases.
-(rewrite (Mul (PowQ a q) (PowQ b q)) (PowQ (Mul a b) q) :when ((Pos a) (Pos b)) :ruleset forms)
-(rewrite (Mul (PowQ a p) (PowQ a q)) (PowQ a (+ p q)) :when ((Pos a)) :ruleset forms)
-(rewrite (Mul a (PowQ a q)) (PowQ a (+ q (bigrat (bigint 1) (bigint 1)))) :when ((Pos a)) :ruleset forms)
+(rule ((= e (Mul m)) (Part m x) (= x (PowQ a q)) (= r (multiset-remove m x)) (Part m y) (= y (PowQ b q)) (= s (multiset-remove r y)) (Pos a) (Pos b))
+      ((union e (Mul (multiset-insert s (PowQ (Mul (multiset-of a b)) q))))) :ruleset forms)
+(rule ((= e (Mul m)) (Part m x) (= x (PowQ a p)) (= r (multiset-remove m x)) (Part m y) (= y (PowQ a q)) (= s (multiset-remove r y)) (Pos a))
+      ((union e (Mul (multiset-insert s (PowQ a (+ p q)))))) :ruleset forms)
+(rule ((= e (Mul m)) (Part m a) (= r (multiset-remove m a)) (Part m y) (= y (PowQ a q)) (= s (multiset-remove r y)) (Pos a))
+      ((union e (Mul (multiset-insert s (PowQ a (+ q (bigrat (bigint 1) (bigint 1)))))))) :ruleset forms)
 (rewrite (PowQ (PowQ a p) q) (PowQ a (* p q)) :when ((Pos a)) :ruleset forms)
 (rule ((= e (PowQ a o)) (= o (bigrat (bigint 1) (bigint 1)))) ((union e a)) :ruleset forms)
-(rewrite (Mul (Pow a p) (Pow a q)) (Pow a (Add p q)) :when ((Pos a)) :ruleset forms)
-(rewrite (Mul (Pow a p) (Pow b p)) (Pow (Mul a b) p) :when ((Pos a) (Pos b)) :ruleset forms)
+(rule ((= e (Mul m)) (Part m x) (= x (Pow a p)) (= r (multiset-remove m x)) (Part m y) (= y (Pow a q)) (= s (multiset-remove r y)) (Pos a))
+      ((union e (Mul (multiset-insert s (Pow a (Add (multiset-of p q))))))) :ruleset forms)
+(rule ((= e (Mul m)) (Part m x) (= x (Pow a p)) (= r (multiset-remove m x)) (Part m y) (= y (Pow b p)) (= s (multiset-remove r y)) (Pos a) (Pos b))
+      ((union e (Mul (multiset-insert s (Pow (Mul (multiset-of a b)) p))))) :ruleset forms)
 
-(rewrite (Add (Ln a) (Ln b)) (Ln (Mul a b)) :when ((Pos a) (Pos b)) :ruleset forms)
-(rewrite (Mul (Num q) (Ln a)) (Ln (PowQ a q)) :when ((Pos a)) :ruleset forms)
+(rule ((= e (Add m)) (Part m x) (= x (Ln a)) (= r (multiset-remove m x)) (Part m y) (= y (Ln b)) (= s (multiset-remove r y)) (Pos a) (Pos b))
+      ((union e (Add (multiset-insert s (Ln (Mul (multiset-of a b))))))) :ruleset forms)
+(rule ((= e (Mul m)) (Part m x) (= x (Num q)) (= r (multiset-remove m x)) (Part m y) (= y (Ln a)) (= s (multiset-remove r y)) (Pos a))
+      ((union e (Mul (multiset-insert s (Ln (PowQ a q)))))) :ruleset forms)
 ; Small whole powers of numbers, so that 2·ln(3) can become ln(9). `pow` is matched
 ; rather than called in the action, where failing on a fractional q would be fatal.
 (rule ((= e (PowQ (Num a) q))
@@ -67,7 +98,9 @@
        (= r (pow a q)))
       ((union e (Num r))) :ruleset forms)
 
-(rule ((= e (Mul (Sin a) (PowQ (Cos a) q))) (= q (bigrat (bigint -1) (bigint 1)))) ((union e (Tan a))) :ruleset forms)
-(rule ((= e (Mul (PowQ (Sin a) p) (PowQ (Cos a) q))) (= p (bigrat (bigint 2) (bigint 1))) (= q (bigrat (bigint -1) (bigint 1))))
-      ((union e (Mul (Sin a) (Tan a)))) :ruleset forms)
-(rule ((= e (Mul (Sinh a) (PowQ (Cosh a) q))) (= q (bigrat (bigint -1) (bigint 1)))) ((union e (Tanh a))) :ruleset forms)
+(rule ((= e (Mul m)) (Part m x) (= x (Sin a)) (= r (multiset-remove m x)) (Part m y) (= y (PowQ (Cos a) q)) (= s (multiset-remove r y)) (= q (bigrat (bigint -1) (bigint 1))))
+      ((union e (Mul (multiset-insert s (Tan a))))) :ruleset forms)
+(rule ((= e (Mul m)) (Part m x) (= x (PowQ (Sin a) p)) (= r (multiset-remove m x)) (Part m y) (= y (PowQ (Cos a) q)) (= s (multiset-remove r y)) (= p (bigrat (bigint 2) (bigint 1))) (= q (bigrat (bigint -1) (bigint 1))))
+      ((union e (Mul (multiset-sum s (multiset-of (Sin a) (Tan a)))))) :ruleset forms)
+(rule ((= e (Mul m)) (Part m x) (= x (Sinh a)) (= r (multiset-remove m x)) (Part m y) (= y (PowQ (Cosh a) q)) (= s (multiset-remove r y)) (= q (bigrat (bigint -1) (bigint 1))))
+      ((union e (Mul (multiset-insert s (Tanh a))))) :ruleset forms)

@@ -3,15 +3,21 @@
 
 use crate::exact::canon::factor;
 use crate::exact::expr::{Expr, Func, Q};
-use egglog::sort::Q as EggQ;
+use egglog::sort::{MultiSetContainer, Q as EggQ};
 use egglog::{Core, EGraph, FullState, RawValues, Read, Value, Write};
 use num_traits::{One, Signed, ToPrimitive};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const RULES: &str = include_str!("rules.egg");
 // Limits are on work rather than time, so the same input always gives the same answer.
-const MAX_TUPLES: usize = 1_500;
-const MAX_STEPS: usize = 8;
+const MAX_NODES: usize = 600;
+const MAX_STEPS: usize = 30;
+/// How many steps to go on for without finding anything cheaper.
+const PATIENCE: usize = 8;
+/// How much more than the cheapest way of writing the whole another can cost and still be
+/// built on. Some things have to get longer before they get shorter: (1 + √π)·(√π - 1) is
+/// multiplied out on the way to π - 1.
+const SLACK: u64 = 9;
 const VARIANTS: usize = 40;
 
 fn digits(q: &Q) -> u64 {
@@ -26,13 +32,14 @@ fn exponent_cost(q: &Q) -> u64 {
     shape + q.is_negative() as u64 + if root_in_denominator { 5 } else { 0 }
 }
 
-/// One way to write a class of equal expressions, in terms of other classes.
+/// One way to write a class of equal expressions, in terms of other classes. Sums and
+/// products also have the value that stands for the whole collection of their parts.
 enum Node {
     Num(Q),
     Pi,
     E,
-    Add(Value, Value),
-    Mul(Value, Value),
+    Add(Value, Vec<Value>),
+    Mul(Value, Vec<Value>),
     PowQ(Value, Q),
     Pow(Value, Value),
     Call(Func, Value),
@@ -47,17 +54,18 @@ impl Node {
             Node::PowQ(_, q) => exponent_cost(q),
             Node::Pow(..) => 2,
             Node::Call(..) => 3,
-            Node::Pi | Node::E | Node::Add(..) | Node::Mul(..) => 1,
+            Node::Pi | Node::E => 1,
+            Node::Add(_, xs) | Node::Mul(_, xs) => (xs.len() as u64).saturating_sub(1).max(1),
         }
     }
 
-    fn parts(&self) -> impl Iterator<Item = Value> {
-        let (a, b) = match *self {
-            Node::Num(_) | Node::Pi | Node::E => (None, None),
-            Node::PowQ(a, _) | Node::Call(_, a) => (Some(a), None),
-            Node::Add(a, b) | Node::Mul(a, b) | Node::Pow(a, b) => (Some(a), Some(b)),
-        };
-        a.into_iter().chain(b)
+    fn parts(&self) -> Vec<Value> {
+        match self {
+            Node::Num(_) | Node::Pi | Node::E => vec![],
+            Node::PowQ(a, _) | Node::Call(_, a) => vec![*a],
+            Node::Pow(a, b) => vec![*a, *b],
+            Node::Add(_, xs) | Node::Mul(_, xs) => xs.clone(),
+        }
     }
 }
 
@@ -72,8 +80,9 @@ fn read_nodes(graph: &FullState) -> Result<Vec<(Value, Node)>, egglog::Error> {
     read("Num", &|x| Node::Num(number(x[0])))?;
     read("Pi", &|_| Node::Pi)?;
     read("Euler", &|_| Node::E)?;
-    read("Add", &|x| Node::Add(x[0], x[1]))?;
-    read("Mul", &|x| Node::Mul(x[0], x[1]))?;
+    let several = |v: Value| graph.value_to_container::<MultiSetContainer>(v).expect("a multiset").data.iter().copied().collect();
+    read("Add", &|x| Node::Add(x[0], several(x[0])))?;
+    read("Mul", &|x| Node::Mul(x[0], several(x[0])))?;
     read("PowQ", &|x| Node::PowQ(x[0], number(x[1])))?;
     read("Pow", &|x| Node::Pow(x[0], x[1]))?;
     for f in Func::ALL {
@@ -117,7 +126,7 @@ impl<'a> Cheapest<'a> {
     /// The least that an expression starting with this node can cost, if there is a price
     /// for all of its parts yet.
     fn cost(&self, node: &Node) -> Option<u64> {
-        node.parts().try_fold(node.own_cost(), |sum, x| Some(sum.saturating_add(*self.costs.get(&x)?)))
+        node.parts().into_iter().try_fold(node.own_cost(), |sum, x| Some(sum.saturating_add(*self.costs.get(&x)?)))
     }
 
     /// The cheapest expression starting with this node.
@@ -128,8 +137,8 @@ impl<'a> Cheapest<'a> {
             Node::Num(q) => Expr::Num(q.clone()),
             Node::Pi => Expr::Pi,
             Node::E => Expr::E,
-            Node::Add(a, b) => Expr::Add(vec![part(a), part(b)]),
-            Node::Mul(a, b) => Expr::Mul(vec![part(a), part(b)]),
+            Node::Add(_, xs) => Expr::Add(xs.iter().map(part).collect()),
+            Node::Mul(_, xs) => Expr::Mul(xs.iter().map(part).collect()),
             Node::PowQ(a, q) => part(a).powq(q.clone()),
             Node::Pow(a, b) => part(a).pow(part(b)),
             Node::Call(f, a) => Expr::call(*f, part(a)),
@@ -146,8 +155,8 @@ fn insert(graph: &mut FullState, x: &Expr) -> Result<Value, egglog::Error> {
         }
         Expr::Pi => graph.add("Pi", RawValues(vec![])),
         Expr::E => graph.add("Euler", RawValues(vec![])),
-        Expr::Add(xs) => insert_chain(graph, "Add", xs),
-        Expr::Mul(xs) => insert_chain(graph, "Mul", xs),
+        Expr::Add(xs) => insert_several(graph, "Add", xs),
+        Expr::Mul(xs) => insert_several(graph, "Mul", xs),
         Expr::Pow(b, e) => {
             let b = insert(graph, b)?;
             match &**e {
@@ -168,15 +177,11 @@ fn insert(graph: &mut FullState, x: &Expr) -> Result<Value, egglog::Error> {
     }
 }
 
-/// Sums and products take two things at a time in the graph, so a + b + c is a + (b + c).
-fn insert_chain(graph: &mut FullState, head: &str, xs: &[Expr]) -> Result<Value, egglog::Error> {
-    let (last, rest) = xs.split_last().expect("sums and products are never empty");
-    let mut chain = insert(graph, last)?;
-    for x in rest.iter().rev() {
-        let x = insert(graph, x)?;
-        chain = graph.add(head, (x, chain))?;
-    }
-    Ok(chain)
+/// Adds a sum or product, whose parts are in no particular order.
+fn insert_several(graph: &mut FullState, head: &str, xs: &[Expr]) -> Result<Value, egglog::Error> {
+    let xs = xs.iter().map(|x| insert(graph, x)).collect::<Result<Vec<_>, _>>()?;
+    let xs = graph.container_to_value(MultiSetContainer { do_rebuild: true, data: xs.into_iter().collect() });
+    graph.add(head, (xs,))
 }
 
 /// Adds expressions that are all equal, in one class.
@@ -294,6 +299,84 @@ pub(crate) fn equal_forms(seeds: &[Expr], parts: &[Vec<Expr>], positive: &[Expr]
     found
 }
 
+/// The nodes in some way of writing `root` that costs no more than `limit`.
+fn worth_keeping<'a>(root: Value, nodes: &'a [(Value, Node)], cheapest: &Cheapest, limit: u64) -> (Vec<&'a Node>, Vec<&'a Node>) {
+    // What the rest of the cheapest whole that uses each class costs.
+    let mut around = HashMap::from([(root, 0)]);
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (class, node) in nodes {
+            let Some((rest, cost)) = around.get(class).copied().zip(cheapest.cost(node)) else { continue };
+            for x in node.parts() {
+                let rest = (rest + cost).saturating_sub(cheapest.costs[&x]);
+                if around.get(&x).is_none_or(|least| rest < *least) {
+                    around.insert(x, rest);
+                    changed = true;
+                }
+            }
+        }
+    }
+    let total = |class, node| Some(around.get(class)? + cheapest.cost(node)?);
+    let (kept, culled): (Vec<_>, Vec<_>) = nodes.iter().partition(|(class, node)| total(class, node).is_some_and(|x| x <= limit));
+    let only_nodes = |xs: Vec<&'a (Value, Node)>| xs.into_iter().map(|(_, node)| node).collect();
+    (only_nodes(kept), only_nodes(culled))
+}
+
+/// Adds to the graph everything that is positive because of what it is made from.
+fn spread_positive(graph: &mut FullState, nodes: &[(Value, Node)]) -> Result<(), egglog::Error> {
+    let mut known = HashSet::new();
+    graph.constructor_enodes("Pos", |row| {
+        known.insert(row.children[0]);
+    })?;
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (class, node) in nodes {
+            let positive = match node {
+                Node::Num(q) => q.is_positive(),
+                Node::Pi | Node::E => true,
+                Node::Add(_, xs) | Node::Mul(_, xs) => xs.iter().all(|x| known.contains(x)),
+                Node::PowQ(a, _) | Node::Pow(a, _) => known.contains(a),
+                Node::Call(..) => false,
+            };
+            if positive && known.insert(*class) {
+                graph.add("Pos", (*class,))?;
+                changed = true;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Gets the graph ready for the next step: fills in what the rules look up, and stops them
+/// from building on anything that only appears in long ways of writing `whole`. Returns how
+/// many nodes they can still use, and what the cheapest way costs.
+fn prepare(graph: &mut FullState, whole: &Expr) -> Result<(usize, u64), egglog::Error> {
+    let root = insert(graph, whole)?;
+    let nodes = read_nodes(graph)?;
+    spread_positive(graph, &nodes)?;
+    let cheapest = Cheapest::new(&nodes);
+    let least = cheapest.costs[&root];
+    let (kept, culled) = worth_keeping(root, &nodes, &cheapest, least + SLACK);
+    for node in culled {
+        // They are hidden rather than removed, or the rules would only find them again.
+        match node {
+            Node::Add(xs, _) => graph.subsume("Add", (*xs,))?,
+            Node::Mul(xs, _) => graph.subsume("Mul", (*xs,))?,
+            _ => {}
+        }
+    }
+    for node in &kept {
+        if let Node::Add(all, xs) | Node::Mul(all, xs) = node {
+            for x in xs {
+                graph.add("Part", (*all, *x))?;
+            }
+        }
+    }
+    Ok((kept.len(), least))
+}
+
 fn search(seeds: &[Expr], parts: &[Vec<Expr>], positive: &[Expr]) -> Result<Vec<Expr>, egglog::Error> {
     // Always a new graph: clones of an EGraph share internal state, so cloning a
     // prepared one gives errors when two searches run at once.
@@ -311,14 +394,12 @@ fn search(seeds: &[Expr], parts: &[Vec<Expr>], positive: &[Expr]) -> Result<Vec<
         Ok(())
     })?;
 
+    let (mut best, mut since_best) = (u64::MAX, 0);
     for _ in 0..MAX_STEPS {
-        let before = eg.num_tuples();
-        let report = eg.step_rules("forms")?;
-        if !report.updated || eg.num_tuples() > MAX_TUPLES {
-            break;
-        }
-        // Growth is roughly geometric, so stop before a step that would overshoot.
-        if eg.num_tuples() > MAX_TUPLES / 3 && eg.num_tuples() > before * 2 {
+        let (size, least) = eg.update(|mut graph| prepare(&mut graph, &seeds[0]))?;
+        since_best = if least < best { 0 } else { since_best + 1 };
+        best = best.min(least);
+        if size > MAX_NODES || since_best >= PATIENCE || !eg.step_rules("forms")?.updated {
             break;
         }
     }
