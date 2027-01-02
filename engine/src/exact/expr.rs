@@ -82,6 +82,11 @@ impl Expr {
         Expr::Pow(Box::new(self), Box::new(exponent))
     }
 
+    /// As `powq`, but leaves out a power of one.
+    pub fn raised(self, exponent: i64) -> Expr {
+        if exponent == 1 { self } else { self.powq(int(exponent)) }
+    }
+
     pub fn powq(self, exponent: Q) -> Expr {
         self.pow(Expr::Num(exponent))
     }

@@ -72,7 +72,7 @@ pub(super) fn absorb(m: &mut Mono, q: &mut Q, p: &BigInt) {
 
 /// Adds up terms that share a power too long to multiply out, such as 2^300000 + 2^300001.
 /// Each may have some of that power in its coefficient, so they don't look alike.
-pub(super) fn gather_powers(x: Canon) -> Canon {
+pub(crate) fn gather_powers(x: Canon) -> Canon {
     let long: BTreeSet<BigInt> = x
         .atoms()
         .filter(|(a, e)| is_long_power(a, e))

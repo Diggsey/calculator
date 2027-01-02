@@ -16,6 +16,9 @@ use crate::numeric;
 use num_traits::{One, Signed, Zero};
 use std::cmp::Ordering;
 
+/// Longer fractions than this are hardly ever a multiple of a tangent, and are slow to check.
+const MAX_TANGENT_TERMS: usize = 8;
+
 fn tidy(x: Canon) -> Res<Canon> {
     algebraic::resolve(x.cancel()?)
 }
@@ -140,7 +143,7 @@ pub(crate) fn undo_tangent(x: &Canon) -> Option<Canon> {
 
 /// x as a multiple of a single tangent.
 fn tangent(x: &Canon) -> Option<Expr> {
-    let (top, bottom) = wave_fraction(x)?;
+    let (top, bottom) = wave_fraction(x).filter(|(a, b)| a.0.len() + b.0.len() <= MAX_TANGENT_TERMS)?;
     // For k·tan(u), the outermost waves above the line are k times the size of those below.
     let (t, b) = (Waves::new(&top)?, Waves::new(&bottom)?);
     let ((high, t), (other, b)) = (t.0.last()?, b.0.last()?);

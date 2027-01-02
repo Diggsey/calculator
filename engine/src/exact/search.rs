@@ -3,7 +3,7 @@
 use crate::exact::canon::{Canon, canon_direct};
 use crate::exact::egraph::{Search, cost};
 use crate::exact::expr::{Expr, Q, int};
-use crate::exact::rules::{algebraic, arctan, denest, hyperbolic, logs, powers, roots, trig, waves};
+use crate::exact::rules::{algebraic, arctan, denest, hyperbolic, logs, powers, roots, steps, trig, waves};
 use crate::numeric;
 
 /// Anything larger than this is searched as a single value, without looking at its parts.
@@ -23,16 +23,26 @@ pub(crate) fn is_searchable(x: &Expr) -> bool {
 pub(crate) type Rewrite = fn(&Canon) -> Vec<Expr>;
 /// Gives any number of ways to write the sum of two values, or the product or quotient.
 pub(crate) type Join = fn(&Canon, &Canon) -> Vec<Expr>;
+/// Gives any number of ways to write a power of a value.
+pub(crate) type Power = fn(&Canon, &Q) -> Vec<Expr>;
 /// Gives any number of values, where if one of them is zero then so is the one given.
 pub(crate) type Proof = fn(&Canon) -> Vec<Canon>;
 
 /// The rules that are written in Rust, by what `rules.egg` calls them.
 pub(crate) const REWRITES: &[(&str, Rewrite)] = &[
-    ("standard-form", standard_form),
     ("rewrite-trig", rewrite_trig),
     ("rewrite-arctan", arctan::rewrites),
     ("rewrite-waves", waves::rewrites),
     ("simplify-trig", |x| standard_forms(trig::simplify(x))),
+    ("factor-sum", Canon::factored),
+    ("take-arctangent", |x| vec![x.to_expr()]),
+    ("take-sine", |x| standard_forms(steps::sine(x))),
+    ("take-cosine", |x| standard_forms(steps::cosine(x))),
+    ("take-log", |x| standard_forms(steps::log(x))),
+    ("halve-cosh", |x| hyperbolic::square(x).into_iter().collect()),
+    ("take-sinh", |x| standard_forms(steps::hyperbolic(x, -1))),
+    ("take-cosh", |x| standard_forms(steps::hyperbolic(x, 1))),
+    ("take-tanh", |x| standard_forms(steps::hyperbolic_tangent(x))),
     ("join-roots", |x| standard_forms(algebraic::simplify(x))),
     ("simplify-powers", |x| standard_forms(powers::simplify(x))),
     ("divide-logs", |x| logs::quotient(x).map(Expr::Num).into_iter().collect()),
@@ -46,6 +56,7 @@ pub(crate) const REWRITES: &[(&str, Rewrite)] = &[
     ("find-arctangent", |x| standard_forms(arctan::arctangent_of(x))),
 ];
 pub(crate) const SUMS: &[(&str, Join)] = &[
+    ("add-values", |a, b| standard_forms(steps::sum(a, b))),
     ("add-exponentials", |a, b| hyperbolic::add(a, b).into_iter().collect()),
     ("add-waves", |a, b| waves::add(a, b).into_iter().collect()),
     ("extend-waves", waves::extend),
@@ -54,10 +65,16 @@ pub(crate) const SUMS: &[(&str, Join)] = &[
     ("add-square-roots", |a, b| denest::add_roots(a, b).map(|x| x.to_expr()).into_iter().collect()),
 ];
 pub(crate) const PRODUCTS: &[(&str, Join)] = &[
+    ("divide-sums", |a, b| standard_forms(steps::quotient(a, b))),
+    ("multiply-numbers", |a, b| standard_forms(steps::number_product(a, b))),
     ("double-angles", |a, b| waves::double(a, b).into_iter().collect()),
     ("divide-exponentials", |a, b| hyperbolic::divide(a, b).into_iter().collect()),
     ("divide-waves", |a, b| waves::divide(a, b).into_iter().collect()),
 ];
+/// The rules that work something out from two others.
+pub(crate) const PAIRS: &[(&str, Join)] = &[("take-exponential", |x, y| standard_forms(steps::exponential(x, y)))];
+/// And from one other and an exponent.
+pub(crate) const POWERS: &[(&str, Power)] = &[("take-power", |x, q| standard_forms(steps::power(x, q)))];
 /// The rules that prove things are zero.
 pub(crate) const PROOFS: &[(&str, Proof)] = &[
     ("undo-logs", logs::undo),

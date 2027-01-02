@@ -5,6 +5,7 @@
 
 use crate::exact::canon::{Atom, Canon, Mono, merge};
 use crate::exact::expr::{Expr, Func, Q, int, ratio};
+use crate::exact::rules::factor::factorize;
 use num_traits::{One, Signed};
 
 /// A sum of two terms whose ratio is a power of e, as one hyperbolic function.
@@ -29,6 +30,19 @@ fn pair(a: (&Mono, &Q), b: (&Mono, &Q)) -> Option<(Mono, Expr)> {
     let k = a.1 * int(if flip && !same { -2 } else { 2 });
     let f = if same { Func::Cosh } else { Func::Sinh };
     Some((middle, Expr::Mul(vec![Expr::Num(k), Expr::call(f, angle.to_expr())])))
+}
+
+/// 1 + cosh(2a) = 2·cosh²(a), and the same with − and sinh.
+pub(crate) fn square(x: &Canon) -> Option<Expr> {
+    let found = factorize(x).ok()??;
+    let [(sum, 2)] = &found.sums[..] else { return None };
+    let mut terms = sum.0.iter();
+    let (middle, call) = pair(terms.next()?, terms.next().filter(|_| sum.0.len() == 2)?)?;
+    let middle = Canon::term(Q::one(), middle);
+    let Expr::Mul(parts) = call else { return None };
+    let [Expr::Num(k), call] = &parts[..] else { return None };
+    let outside = found.outer.mul(&middle).ok()?.mul(&middle).ok()?.scale(&(k * k));
+    Some(Expr::product(vec![outside.to_expr(), call.clone().powq(int(2))]).arranged())
 }
 
 /// The sum of two terms as a multiple of one hyperbolic function.

@@ -4,7 +4,7 @@
 use crate::exact::canon::{Canon, canon_direct, factor};
 use crate::exact::decide::{MATCHING_BITS, MAX_COMPARED, touches};
 use crate::exact::expr::{Expr, Func, Q};
-use crate::exact::search::{self, Join, Proof, Rewrite, is_searchable};
+use crate::exact::search::{self, Join, Power, Proof, Rewrite, is_searchable};
 use crate::numeric::{self, Ball};
 use egglog::ast::{Literal, Span};
 use egglog::constraint::{SimpleTypeConstraint, TypeConstraint};
@@ -652,6 +652,10 @@ enum Action {
     /// As `Add`, for a product. What is joined is two of its parts, or one and what another
     /// divides by.
     Multiply(Join),
+    /// A class, and the values of the two things it is worked out from.
+    Combine(Join),
+    /// A class, the value of what it is a power of, and the exponent.
+    Power(Power),
     /// A class that might be zero, and its value.
     Prove(Proof),
 }
@@ -674,7 +678,13 @@ impl RustRule {
             // Something long can only be replaced by something simpler that is long.
             let limit = values.iter().map(|x| x.to_expr()).filter(|x| !is_searchable(x)).map(|x| cost(&x)).max();
             found.retain(|x| is_searchable(x) || limit.is_some_and(|limit| cost(x) < limit));
-            found
+            let mut distinct: Vec<Expr> = vec![];
+            for x in found {
+                if !distinct.contains(&x) {
+                    distinct.push(x);
+                }
+            }
+            distinct
         });
         found.clone()
     }
@@ -698,6 +708,19 @@ impl WritePrim for RustRule {
         match self.action {
             Action::Rewrite(rewrite) => {
                 for x in self.results(vec![value(&graph, 1)], |x| rewrite(&x[0])) {
+                    let x = insert_any(&mut graph, &x).ok()?;
+                    graph.union(class, x).ok()?;
+                }
+            }
+            Action::Combine(join) => {
+                for x in self.results(vec![value(&graph, 1), value(&graph, 2)], |x| join(&x[0], &x[1])) {
+                    let x = insert_any(&mut graph, &x).ok()?;
+                    graph.union(class, x).ok()?;
+                }
+            }
+            Action::Power(power) => {
+                let q = graph.value_to_base::<EggQ>(args[2]).0;
+                for x in self.results(vec![value(&graph, 1), Canon::num(q.clone())], |x| power(&x[0], &q)) {
                     let x = insert_any(&mut graph, &x).ok()?;
                     graph.union(class, x).ok()?;
                 }
@@ -877,14 +900,18 @@ impl Search {
         add_base_sort(graph, StandardSort, span!())?;
         graph.parse_and_run_program(None, LANGUAGE)?;
         let sort = |name| graph.get_sort_by_name(name).expect("declared above").clone();
-        let (class, parts, value) = (sort("E"), sort("Es"), sort("Standard"));
+        let (class, parts, value, rational) = (sort("E"), sort("Es"), sort("Standard"), sort("BigRat"));
         let rewrites = search::REWRITES.iter().map(|(name, rewrite)| (*name, Action::Rewrite(*rewrite)));
         let sums = search::SUMS.iter().map(|(name, join)| (*name, Action::Add(*join)));
         let products = search::PRODUCTS.iter().map(|(name, join)| (*name, Action::Multiply(*join)));
         let proofs = search::PROOFS.iter().map(|(name, proof)| (*name, Action::Prove(*proof)));
-        for (name, action) in rewrites.chain(sums).chain(products).chain(proofs) {
+        let pairs = search::PAIRS.iter().map(|(name, join)| (*name, Action::Combine(*join)));
+        let powers = search::POWERS.iter().map(|(name, power)| (*name, Action::Power(*power)));
+        for (name, action) in rewrites.chain(sums).chain(products).chain(pairs).chain(powers).chain(proofs) {
             let takes = match action {
                 Action::Add(_) | Action::Multiply(_) => vec![class.clone(), parts.clone(), value.clone(), value.clone()],
+                Action::Combine(_) => vec![class.clone(), value.clone(), value.clone()],
+                Action::Power(_) => vec![class.clone(), value.clone(), rational.clone()],
                 Action::Rewrite(_) | Action::Prove(_) => vec![class.clone(), value.clone()],
             };
             graph.add_write_primitive(RustRule { name, action, takes, known: Arc::default(), proved: Arc::default() }, None);

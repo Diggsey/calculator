@@ -43,10 +43,10 @@ impl Canon {
                 outer = outer.scale(&sign);
                 // 1 − cos(2a) = 2·sin²(a), which can cancel where the sum can't.
                 halved.push(match sum.half_angle_root() {
-                    Ok(Some(root)) => Expr::Mul(vec![Expr::Num(sign.clone()), root.square().powq(int(k))]),
-                    _ => sum.scale(&sign).to_expr().powq(int(k)),
+                    Ok(Some(root)) => Expr::Mul(vec![Expr::Num(sign.clone()), root.square().raised(k)]),
+                    _ => sum.scale(&sign).to_expr().raised(k),
                 });
-                product.push(sum.scale(&sign).to_expr().powq(int(k)));
+                product.push(sum.scale(&sign).to_expr().raised(k));
             }
             for mut factors in [product, halved] {
                 factors.push(outer.to_expr());

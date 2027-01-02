@@ -160,6 +160,20 @@ fn simpler_forms() {
     assert!(views("sin(1) + cos(1)").contains(&"√2·sin(1 + π/4)".to_string()));
 }
 
+/// Each of these takes a rule of its own to work out.
+#[test]
+fn single_steps_are_worked_out() {
+    check(&[
+        ("(pi^2 - 1)/(pi + 1)", "π - 1"),
+        ("1/(1 + sqrt(2))", "√2 - 1"),
+        ("cos(2pi/5)", "(√5 - 1)/4"),
+        ("sqrt(8) + 1/2", "1/2 + 2√2"),
+        ("sinh(1) + cosh(1)", "e"),
+        ("ln(cosh(2) + 1) - ln(2)", "2ln(cosh(1))"),
+        ("10^99999 * 1000", "10^100002"),
+    ]);
+}
+
 #[test]
 fn long_powers_stay_powers() {
     check(&[

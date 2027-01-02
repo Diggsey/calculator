@@ -19,7 +19,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 
-pub(crate) use power::{factor, rational_power};
+pub(crate) use power::{factor, gather_powers, rational_power};
 pub(crate) use reduce::canon_direct;
 
 pub(crate) type Res<T> = Result<T, Error>;

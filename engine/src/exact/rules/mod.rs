@@ -12,5 +12,6 @@ pub(crate) mod hyperbolic;
 pub(crate) mod logs;
 pub(crate) mod powers;
 pub(crate) mod roots;
+pub(crate) mod steps;
 pub(crate) mod trig;
 pub(crate) mod waves;

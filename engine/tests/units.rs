@@ -824,14 +824,17 @@ fn asking_for_too_much() {
 }
 
 /// asin(3/5), acos(4/5) and atan(3/4) are equal and as simple as each other, so it takes a
-/// fixed preference to always show the same one.
+/// fixed preference to always show the same one, whichever was typed.
 #[test]
 fn equally_simple_angles_are_always_written_the_same_way() {
-    for text in ["asin(3/5)", "acos(4/5)", "atan(3/4)", "2atan(1/3)"] {
+    let shown = |text| {
         let answer = evaluate(text, &Vars::new()).unwrap();
-        for i in 0..answer.units().len() {
-            let found = answer.views_in(i, 12).unwrap().swap_remove(0).input;
-            assert!(found.contains("asin(3/5)"), "{text}: {found}");
-        }
+        let simplest = |i| answer.views_in(i, 12).unwrap().swap_remove(0).input;
+        (0..answer.units().len()).map(simplest).collect::<Vec<_>>()
+    };
+    let want = shown("asin(3/5)");
+    assert_eq!(want[0], "asin(3/5) rad");
+    for text in ["acos(4/5)", "atan(3/4)", "2atan(1/3)"] {
+        assert_eq!(shown(text), want, "{text}");
     }
 }
