@@ -61,8 +61,10 @@ pub(crate) fn exact(original: &Expr, value: &Canon, started: Option<Search>) -> 
         found.push(entered.clone());
     }
     // Of those that cost the same, π/2 is better than asin(1), √2·cosh(1/2) than √(1 + cosh(1)),
-    // and 10ln(2) than ln(1024).
-    found.sort_by_cached_key(|x| (cost(x), x.calls(), shape(x).is_none(), x.brackets(), x.longest_number(), x.to_string()));
+    // and 10ln(2) than ln(1024). After that it is only a matter of always choosing the same way.
+    found.sort_by_cached_key(|x| {
+        (cost(x), x.calls(), shape(x).is_none(), x.brackets(), x.functions(), x.longest_number(), x.to_string())
+    });
     // What was typed is only worth showing if it is the simplest, or is some particular form.
     let simplest = found[0].clone();
     found.retain(|x| !was_typed(x) || *x == simplest || shape(x) != Some(Form::Compact));

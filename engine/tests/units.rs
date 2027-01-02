@@ -822,3 +822,16 @@ fn asking_for_too_much() {
     let decimal = |digits| answer.views(digits).pop().unwrap().text;
     assert_eq!(decimal(usize::MAX), decimal(engine::MAX_DIGITS));
 }
+
+/// asin(3/5), acos(4/5) and atan(3/4) are equal and as simple as each other, so it takes a
+/// fixed preference to always show the same one.
+#[test]
+fn equally_simple_angles_are_always_written_the_same_way() {
+    for text in ["asin(3/5)", "acos(4/5)", "atan(3/4)", "2atan(1/3)"] {
+        let answer = evaluate(text, &Vars::new()).unwrap();
+        for i in 0..answer.units().len() {
+            let found = answer.views_in(i, 12).unwrap().swap_remove(0).input;
+            assert!(found.contains("asin(3/5)"), "{text}: {found}");
+        }
+    }
+}

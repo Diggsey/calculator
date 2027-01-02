@@ -16,7 +16,7 @@ use egglog::{
     WriteState, span,
 };
 use num_traits::{One, Signed, ToPrimitive};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 const LANGUAGE: &str = include_str!("language.egg");
@@ -83,8 +83,8 @@ impl Node {
 /// A node and the class it belongs to.
 type Member = (Value, Node);
 
-/// Every node in the graph, each with the class it belongs to. The order settles which of
-/// two equally cheap forms is used.
+/// Every node in the graph, each with the class it belongs to. Their order depends on how the
+/// graph was built, so nothing that is shown can depend on it.
 fn read_nodes(graph: &FullState) -> Result<Vec<Member>, egglog::Error> {
     let mut nodes = vec![];
     let mut read = |head: &str, node: &dyn Fn(&[Value]) -> Node| {
@@ -157,6 +157,10 @@ fn inverses(nodes: &[Member], numbers: &HashMap<Value, &Q>) -> HashSet<Value> {
     &found - &writable(nodes, |node| !is_call(node))
 }
 
+/// Settles which of two nodes that cost the same to use, by what they are made of: their kind,
+/// how many functions and which ones, then any number, value and the ranks of their parts.
+type Preference<'a> = (usize, usize, Vec<Func>, Option<&'a Q>, Option<&'a Canon>, Vec<usize>);
+
 /// The cheapest way to write each class.
 struct Cheapest<'a> {
     inverses: HashSet<Value>,
@@ -173,6 +177,10 @@ struct Cheapest<'a> {
     negated: HashSet<Value>,
     costs: HashMap<Value, u64>,
     nodes: HashMap<Value, &'a Node>,
+    /// The position of each class among all of them, cheapest first.
+    ranks: HashMap<Value, usize>,
+    /// The functions in the cheapest way to write each class.
+    functions: HashMap<Value, Vec<Func>>,
 }
 
 impl<'a> Cheapest<'a> {
@@ -202,6 +210,8 @@ impl<'a> Cheapest<'a> {
             roots: classes(|node| matches!(node, Node::PowQ(_, q) if !q.is_integer())),
             costs: HashMap::new(),
             nodes: HashMap::new(),
+            ranks: HashMap::new(),
+            functions: HashMap::new(),
         };
         // A class can get cheaper after something that uses it was priced, so this goes
         // round until nothing changes.
@@ -220,15 +230,54 @@ impl<'a> Cheapest<'a> {
                 }
             }
         }
-        // Of those that cost the same, the first is used. That puts sums before products, so
-        // 1 + π/4 rather than (4 + π)/4.
-        for (class, node) in nodes {
+        // Parts always cost less than the whole, so they have been ranked by the time it is.
+        let mut by_cost: BTreeMap<u64, Vec<&Member>> = BTreeMap::new();
+        for member in nodes {
+            let (class, node) = member;
             let skipped = found.numbers.contains_key(class) && !matches!(node, Node::Num(_));
-            if !skipped && found.cost(node).is_some_and(|cost| cost == found.costs[class]) {
-                found.nodes.entry(*class).or_insert(node);
+            if let Some(cost) = found.cost(node).filter(|cost| !skipped && *cost == found.costs[class]) {
+                by_cost.entry(cost).or_default().push(member);
+            }
+        }
+        for members in by_cost.into_values() {
+            let mut ranked: Vec<(Preference, &Member)> = members.into_iter().map(|m| (found.preference(&m.1), m)).collect();
+            ranked.sort_by(|(a, _), (b, _)| a.cmp(b));
+            for (preference, (class, node)) in ranked {
+                if !found.nodes.contains_key(class) {
+                    found.nodes.insert(*class, node);
+                    found.ranks.insert(*class, found.ranks.len());
+                    found.functions.insert(*class, preference.2);
+                }
             }
         }
         found
+    }
+
+    /// The least of these is used. Sums come before products, so 1 + π/4 rather than
+    /// (4 + π)/4.
+    fn preference(&self, node: &'a Node) -> Preference<'a> {
+        let (kind, q, value) = match node {
+            Node::Num(q) => (0, Some(q), None),
+            Node::Pi => (1, None, None),
+            Node::E => (2, None, None),
+            Node::Add(..) => (3, None, None),
+            Node::Mul(..) => (4, None, None),
+            Node::PowQ(_, q) => (5, Some(q), None),
+            Node::Pow(..) => (6, None, None),
+            Node::Long(x) => (7, None, Some(x)),
+            Node::Call(..) => (8, None, None),
+        };
+        let parts = node.parts();
+        let mut functions: Vec<Func> = parts.iter().filter_map(|x| self.functions.get(x)).flatten().copied().collect();
+        if let Node::Call(f, _) = node {
+            functions.push(*f);
+        }
+        functions.sort();
+        let mut ranks: Vec<usize> = parts.iter().filter_map(|x| self.ranks.get(x)).copied().collect();
+        if matches!(node, Node::Add(..) | Node::Mul(..)) {
+            ranks.sort();
+        }
+        (kind, functions.len(), functions, q, value, ranks)
     }
 
     /// The least that an expression starting with this node can cost, if there is a price
@@ -313,8 +362,17 @@ impl<'a> Flat<'a> {
                 let Some(cost) = found.cost(node) else { continue };
                 if found.costs.get(class).is_none_or(|least| cost < *least) {
                     found.costs.insert(*class, cost);
-                    found.nodes.insert(*class, node);
                     changed = true;
+                }
+            }
+        }
+        let mut best: HashMap<Value, Preference> = HashMap::new();
+        for (class, node) in nodes {
+            if found.cost(node).is_some_and(|cost| cost == found.costs[class]) {
+                let preference = cheapest.preference(node);
+                if best.get(class).is_none_or(|least| preference < *least) {
+                    best.insert(*class, preference);
+                    found.nodes.insert(*class, node);
                 }
             }
         }
@@ -355,7 +413,7 @@ fn choose(root: Value, nodes: &[Member]) -> Vec<Expr> {
     let ways: Vec<&Node> = nodes.iter().filter(|(class, _)| *class == root).map(|(_, node)| node).collect();
     let pick = |count: usize, cost: &dyn Fn(&Node) -> Option<u64>, write: &dyn Fn(&Node) -> Expr| -> Vec<Expr> {
         let mut suitable: Vec<(u64, &Node)> = ways.iter().filter_map(|node| Some((cost(node)?, *node))).collect();
-        suitable.sort_by_key(|(cost, _)| *cost);
+        suitable.sort_by_cached_key(|(cost, node)| (*cost, cheapest.preference(node)));
         suitable.into_iter().take(count).map(|(_, node)| write(node)).collect()
     };
     let is_sum = |x: &Value| matches!(cheapest.nodes.get(x), Some(Node::Add(..)));
@@ -715,7 +773,7 @@ fn find_signs(
     spread_positive(&mut positive, nodes);
     // The cheapest first, as they might be parts of the others.
     let mut classes: Vec<Value> = kept.iter().map(|(class, _)| *class).collect();
-    classes.sort_by_key(|x| (cheapest.costs[x], *x));
+    classes.sort_by_key(|x| cheapest.ranks[x]);
     classes.dedup();
     for class in classes {
         if positive.contains(&class) || done.negative.contains(&class) {
@@ -1044,7 +1102,7 @@ fn compare_inputs(
             _ => {}
         }
     }
-    inputs.sort_by_key(|x| (cheapest.costs[x], *x));
+    inputs.sort_by_key(|x| cheapest.ranks[x]);
     inputs.dedup();
     let digits = |x: &Value| {
         let x = cheapest.write(cheapest.nodes[x]);

@@ -16,6 +16,8 @@ pub(crate) fn ratio(n: i64, d: i64) -> Q {
     Q::new(BigInt::from(n), BigInt::from(d))
 }
 
+/// In order of preference, for when there is nothing else to choose between two forms:
+/// asin(3/5) rather than acos(4/5) or atan(3/4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Func {
     Ln,
@@ -107,7 +109,17 @@ impl Expr {
 
     /// How many functions are in it.
     pub fn calls(&self) -> usize {
-        matches!(self, Expr::Call(..)) as usize + self.children().iter().map(|c| c.calls()).sum::<usize>()
+        self.functions().len()
+    }
+
+    /// Every function in it, in order of preference.
+    pub fn functions(&self) -> Vec<Func> {
+        let mut out: Vec<Func> = self.children().iter().flat_map(|c| c.functions()).collect();
+        if let Expr::Call(f, _) = self {
+            out.push(*f);
+        }
+        out.sort();
+        out
     }
 
     /// How many sums are in a product or a power.
