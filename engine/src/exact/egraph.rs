@@ -613,7 +613,9 @@ impl RustRule {
         let mut known = self.known.lock().unwrap();
         let found = known.entry(values).or_insert_with_key(|values| {
             let mut found = work_out(values);
-            found.retain(is_searchable);
+            // Something long can only be replaced by something simpler that is long.
+            let limit = values.iter().map(|x| x.to_expr()).filter(|x| !is_searchable(x)).map(|x| cost(&x)).max();
+            found.retain(|x| is_searchable(x) || limit.is_some_and(|limit| cost(x) < limit));
             found
         });
         found.clone()
@@ -638,7 +640,7 @@ impl WritePrim for RustRule {
         match self.action {
             Action::Rewrite(rewrite) => {
                 for x in self.results(vec![value(&graph, 1)], |x| rewrite(&x[0])) {
-                    let x = insert(&mut graph, &x).ok()?;
+                    let x = insert_any(&mut graph, &x).ok()?;
                     graph.union(class, x).ok()?;
                 }
             }
@@ -841,7 +843,7 @@ impl Search {
         let zero = self.graph.update(|mut graph| {
             let nodes = read_nodes(&graph)?;
             let zeros: HashSet<Value> = nodes.iter().filter(|(_, node)| is_nought(node)).map(|(class, _)| *class).collect();
-            self.goals.iter().map(|x| Ok(zeros.contains(&insert_goal(&mut graph, x)?))).collect::<Result<Vec<bool>, _>>()
+            self.goals.iter().map(|x| Ok(zeros.contains(&insert_any(&mut graph, x)?))).collect::<Result<Vec<bool>, _>>()
         });
         let count = self.goals.len();
         self.goals.clear();
@@ -861,7 +863,7 @@ impl Search {
         self.run()?;
         self.graph.update(|mut graph| {
             // Looked up again because joining classes can change which value stands for them.
-            let root = insert(&mut graph, &self.whole)?;
+            let root = insert_any(&mut graph, &self.whole)?;
             Ok(choose(root, &read_nodes(&graph)?))
         })
     }
@@ -870,18 +872,20 @@ impl Search {
     /// simpler turns up.
     fn run(&mut self) -> Result<(), egglog::Error> {
         let mut goals = self.goals.clone();
+        let asking = !goals.is_empty();
+        // Something long can have parts that aren't settled yet, so it waits until they are.
+        let whole = Some(&self.whole).filter(|x| !asking || is_searchable(x));
         // Done separately because what is added can't be read until afterwards.
         self.graph.update(|mut graph| {
-            if is_searchable(&self.whole) {
-                insert(&mut graph, &self.whole)?;
+            if let Some(whole) = whole {
+                insert_any(&mut graph, whole)?;
             }
-            goals.iter().try_for_each(|x| insert_goal(&mut graph, x).map(|_| ()))
+            goals.iter().try_for_each(|x| insert_any(&mut graph, x).map(|_| ()))
         })?;
-        let asking = !goals.is_empty();
         let (mut best, mut since_best) = (u64::MAX, 0);
         for step in 0..MAX_STEPS {
             let rules = if step == 0 && !asking { "first" } else { "forms" };
-            let status = self.graph.update(|mut graph| prepare(&mut graph, &self.whole, &mut goals, &mut self.done))?;
+            let status = self.graph.update(|mut graph| prepare(&mut graph, whole, &mut goals, &mut self.done))?;
             if asking && goals.is_empty() {
                 break;
             }
@@ -902,8 +906,8 @@ fn is_nought(node: &Node) -> bool {
     matches!(node, Node::Num(q) if *q == Q::default())
 }
 
-/// Adds something that might be zero, in one piece if it is long.
-fn insert_goal(graph: &mut FullState, x: &Expr) -> Result<Value, egglog::Error> {
+/// As `insert`, but in one piece if it is long.
+fn insert_any<'a, 'db: 'a>(graph: &mut impl Write<'a, 'db>, x: &Expr) -> Result<Value, egglog::Error> {
     match canon_direct(x) {
         Ok(value) if !is_searchable(x) => insert_value(graph, &value),
         _ => insert(graph, x),
@@ -913,12 +917,17 @@ fn insert_goal(graph: &mut FullState, x: &Expr) -> Result<Value, egglog::Error> 
 /// Gets the graph ready for the next step: fills in what the rules look up, and stops them
 /// from building on anything that only appears in long ways of writing what is being worked
 /// on. Goals that turned out to be zero are removed.
-fn prepare(graph: &mut FullState, whole: &Expr, goals: &mut Vec<Expr>, done: &mut Progress) -> Result<Status, egglog::Error> {
+fn prepare(
+    graph: &mut FullState,
+    whole: Option<&Expr>,
+    goals: &mut Vec<Expr>,
+    done: &mut Progress,
+) -> Result<Status, egglog::Error> {
     let mut roots = vec![];
-    if is_searchable(whole) {
-        roots.push(insert(graph, whole)?);
+    if let Some(whole) = whole {
+        roots.push(insert_any(graph, whole)?);
     }
-    let asked = goals.iter().map(|x| insert_goal(graph, x)).collect::<Result<Vec<_>, _>>()?;
+    let asked = goals.iter().map(|x| insert_any(graph, x)).collect::<Result<Vec<_>, _>>()?;
     let nodes = read_nodes(graph)?;
     let cheapest = Cheapest::new(&nodes);
     let is_zero = |x: &Value| cheapest.numbers.get(x).is_some_and(|q| **q == Q::default());

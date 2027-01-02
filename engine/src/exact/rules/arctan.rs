@@ -14,6 +14,7 @@
 use super::complex::Complex;
 use super::denest::powers;
 use super::factor::linear_roots;
+use super::powers::power;
 use super::{algebraic, waves};
 use crate::Error;
 use crate::exact::canon::{Atom, Canon, Mono, Res, merge, single};
@@ -181,7 +182,7 @@ fn wave(parts: &[Part], d: i64) -> Res<(Canon, Canon)> {
         let mut size = Canon::one();
         for (y, n) in parts {
             let square = y.mul(y)?.add(&Canon::one()).cancel()?;
-            size = size.mul(&square.pow(&ratio(-n.abs(), 2))?)?;
+            size = size.mul(&power(&square, &ratio(-n.abs(), 2))?)?;
         }
         return Ok((z.re.mul(&size)?.cancel()?, z.im.mul(&size)?.cancel()?));
     }
@@ -203,7 +204,7 @@ fn wave(parts: &[Part], d: i64) -> Res<(Canon, Canon)> {
         return Err(stuck);
     }
     let (t, moved) = if k == 2 {
-        let size = algebraic::resolve(cos.add(&one).scale(&int(2)))?.pow(&ratio(1, 2))?;
+        let size = power(&algebraic::resolve(cos.add(&one).scale(&int(2)))?, &ratio(1, 2))?;
         (size.scale(&int(numeric::sign(&twice(0)).ok_or(stuck)? as i64)), 0)
     } else {
         // The values of twice(j) are the k roots of one polynomial. A solution is one of

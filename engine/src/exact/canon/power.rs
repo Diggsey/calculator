@@ -5,9 +5,7 @@ use super::{Atom, Canon, MAX_EXPANSION, Mono, Res, degree_cmp, merge, settle, si
 use crate::Error;
 use crate::exact::cache::{Cache, cached_value};
 use crate::exact::expr::{Expr, Q, int, ratio};
-use crate::exact::rules::denest::denest;
-use crate::exact::rules::factor::{Factors, factorize, factorize_in};
-use crate::exact::rules::{field, trig};
+use crate::exact::rules::factor::factorize;
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::{One, Signed, ToPrimitive, Zero};
@@ -340,63 +338,18 @@ impl Canon {
 
     /// self^q for a positive sum with no whole-number factor, with its factors split up.
     fn sum_power(&self, q: &Q) -> Res<Canon> {
-        if let Some(root) = self.half_angle_root()? {
-            return root.size()?.pow(&(q * int(2)));
-        }
-        for k in [2, 3, 5, 7] {
-            if q.denom().is_multiple_of(&k.into())
-                && let Some(root) = denest(self, k)?
-            {
-                // The root of a positive number is positive for even k, so take its size.
-                return root.size()?.pow(&(q * int(k)));
-            }
-        }
-        for (k, _) in factor(q.denom()) {
-            if let Some(k) = k.to_i64()
-                && let Some(root) = field::root(self, k)
-            {
-                return root.pow(&(q * int(k)));
-            }
-        }
         let whole = |x: &Canon, e: Q| settle(Q::one(), single(Atom::Sum(x.clone()), e));
-        let Some(factors) = self.factors()? else { return whole(self, q.clone()) };
+        let Some(factors) = factorize(self)? else { return whole(self, q.clone()) };
         let mut out = factors.outer.pow(q)?;
         for (part, k) in factors.sums {
-            let e = q * int(k);
-            let power = match part.half_angle_root()? {
-                Some(root) => root.size()?.pow(&(e * int(2)))?,
-                None => whole(&part, e)?,
-            };
-            out = out.mul(&power)?;
+            out = out.mul(&whole(&part, q * int(k))?)?;
         }
         Ok(out)
     }
 
-    /// The factors of a sum, including powers of sums that multiple angles hide:
-    /// sin⁴x + 4cos²x = (1 + cos²x)².
-    pub(super) fn factors(&self) -> Res<Option<Factors>> {
-        let plain = factorize(self)?;
-        let has_power = |f: &Factors| f.sums.iter().any(|(_, k)| *k > 1);
-        if plain.as_ref().is_some_and(has_power) {
-            return Ok(plain);
-        }
-        let Some(y) = trig::with_common_angle(self) else { return Ok(plain) };
-        if y != *self
-            && let Some(found) = factorize(&y)?.filter(has_power)
-        {
-            return Ok(Some(found));
-        }
-        for (polynomial, sine) in trig::in_one_sine(&y) {
-            if let Some(found) = factorize_in(&polynomial, &sine)?.filter(has_power) {
-                return Ok(Some(found));
-            }
-        }
-        Ok(plain)
-    }
-
     /// 1 + cos(2a) = (√2·cos a)² and 1 − cos(2a) = (√2·sin a)², which have no root as
     /// polynomials.
-    pub(super) fn half_angle_root(&self) -> Res<Option<Canon>> {
+    pub(crate) fn half_angle_root(&self) -> Res<Option<Canon>> {
         let rest = self.add(&Canon::num(int(-1)));
         let (Some((m, q)), 1) = (rest.0.iter().next(), rest.0.len()) else { return Ok(None) };
         let (Some((Atom::Cos(angle), e)), 1) = (m.iter().next(), m.len()) else { return Ok(None) };

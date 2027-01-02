@@ -6,6 +6,7 @@
 //! known coefficients, found by factoring. For k = 2 there is a direct formula.
 
 use super::factor::linear_roots;
+use super::powers::power;
 use crate::exact::canon::{Atom, Canon, Mono, Res, merge, single};
 use crate::exact::expr::{Q, int, ratio};
 use num_traits::{One, Signed, Zero};
@@ -80,7 +81,7 @@ fn square_root(x: &Canon, a: &Canon, br: &Canon) -> Res<Option<Canon>> {
     if count_roots(&norm) >= count || norm.sign()? < 0 {
         return Ok(None);
     }
-    let m = norm.pow(&ratio(1, 2))?;
+    let m = power(&norm, &ratio(1, 2))?;
     if depth(&m) > depth(x) {
         return Ok(None);
     }
@@ -89,7 +90,7 @@ fn square_root(x: &Canon, a: &Canon, br: &Canon) -> Res<Option<Canon>> {
     if count_roots(&p) >= count || count_roots(&q) >= count {
         return Ok(None);
     }
-    let (p, q) = (p.pow(&ratio(1, 2))?, q.pow(&ratio(1, 2))?);
+    let (p, q) = (power(&p, &ratio(1, 2))?, power(&q, &ratio(1, 2))?);
     let root = p.add(&q.scale(&int(br.sign()? as i64)));
     let same = root.mul(&root)?.sub(x).cancel()?.0.is_empty();
     Ok(same.then_some(root))
@@ -108,7 +109,7 @@ fn odd_root(x: &Canon, a: &Canon, br: &Canon, k: i64) -> Res<Option<Canon>> {
     }
     let scale = content.pow(((k - 1) / 2) as i32);
     let (a, br) = (a.scale(&scale), br.scale(&scale));
-    let n = norm(&a, &br)?.pow(&ratio(1, k))?;
+    let n = power(&norm(&a, &br)?, &ratio(1, k))?;
     if count_roots(&n) >= count_roots(x) || depth(&n) > depth(x) {
         return Ok(None);
     }
@@ -166,7 +167,7 @@ pub(crate) fn join_roots(x: &Canon) -> Res<Canon> {
             {
                 let used = Mono::from([(a.clone(), e.clone()), (b.clone(), f.clone())]);
                 let rest = Canon([(merge(m, &used, -1), q.clone())].into());
-                let whole = rest.mul(&inside.pow(e)?)?;
+                let whole = rest.mul(&power(&inside, e)?)?;
                 // Factoring can split the inside up again, so check that roots were saved.
                 if whole.0.keys().all(|m| sum_roots(m) < sums.len()) {
                     joined = Some(join_roots(&whole)?);
@@ -196,12 +197,12 @@ pub(crate) fn add_roots(x: &Canon, y: &Canon) -> Option<Canon> {
     }
     // (√a ± √b)² = a + b ± 2√(ab)
     let sign = int(if q == r { 2 } else { -2 });
-    let product = a.mul(&b).and_then(|y| y.cancel()?.pow(&ratio(1, 2))).ok()?;
+    let product = a.mul(&b).and_then(|y| power(&y.cancel()?, &ratio(1, 2))).ok()?;
     if depth(&product) > 1 || product.0.keys().any(|m| sum_roots(m) > 0) {
         return None;
     }
     let square = a.add(&b).add(&product.scale(&sign));
     let positive = q == r || a.sub(&b).sign().ok()? > 0;
-    let whole = square.pow(&ratio(1, 2)).ok()?.mul(&Canon::term(Q::one(), c)).ok()?;
+    let whole = power(&square, &ratio(1, 2)).ok()?.mul(&Canon::term(Q::one(), c)).ok()?;
     Some(whole.scale(&(q * int(if positive { 1 } else { -1 }))))
 }

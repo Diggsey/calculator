@@ -310,6 +310,7 @@ fn nested_roots_are_derived() {
     // The answers aren't in the question, unlike in "… - pi".
     assert_eq!(simplest(&format!("{} + {}", cubic("+"), cubic("-"))), "π");
     assert_eq!(simplest(&format!("{} + {}", quintic("+"), quintic("-"))), "π");
+    assert_eq!(simplest("((sqrt(3) + 1)^2)^(1/4)"), "√(1 + √3)");
     check(&[
         ("root(41 + 29sqrt(2), 5)", "1 + √2"),
         ("cbrt(2 - sqrt(5))", "(1 - √5)/2"),
@@ -499,4 +500,13 @@ fn inverses_of_waves_end() {
         ("tan(1 + 20°)", "tan(1 + π/9)"),
         ("atan(0.01) + asin(sin(44°))", "11π/45 + atan(1/100)"),
     ]);
+}
+
+/// Too long for its parts to be searched, but rules can still work on it as a whole.
+#[test]
+fn long_sums_are_simplified() {
+    let long = "sin(2) + cos(3) + cbrt(2 + pi) + cbrt(3 + pi) + e^2 + e^3 + pi^5 + ln(4 + pi) + ln(5 + pi) \
+                + sqrt(1 + pi) + sqrt(2 + pi) + sin(5) + cos(7) + cbrt(5 + pi) + cbrt(6 + pi) + ln(6 + pi)";
+    let found = simplest(&format!("{long} + sin(1)cos(1) + sqrt(3 + 2sqrt(2))"));
+    assert!(!found.contains("cos(1)") && !found.contains("√(3 + 2√2)"), "{found}");
 }

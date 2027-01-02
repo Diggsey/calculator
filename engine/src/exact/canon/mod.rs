@@ -7,6 +7,7 @@ mod reduce;
 mod write;
 
 use crate::Error;
+use crate::exact::cache::{Cache, cached_value};
 use crate::exact::expr::{Q, int};
 use crate::numeric;
 use num_bigint::BigInt;
@@ -91,6 +92,10 @@ pub(crate) fn merge(a: &Mono, b: &Mono, sign: i64) -> Mono {
         }
     }
     out
+}
+
+thread_local! {
+    static SIGNS: Cache<Canon, Option<i32>> = const { Cache::new() };
 }
 
 impl Canon {
@@ -200,11 +205,12 @@ impl Canon {
         if let Some(q) = self.as_num() {
             return Ok(q.numer().sign() as i32 - 1);
         }
-        numeric::sign(&self.to_expr()).ok_or(Error::Undetermined)
+        // It takes the longest to give up, on things that come up again and again.
+        cached_value(&SIGNS, self.clone(), |x| numeric::sign(&x.to_expr())).ok_or(Error::Undetermined)
     }
 
     /// |self|
-    fn size(&self) -> Res<Canon> {
+    pub(crate) fn size(&self) -> Res<Canon> {
         Ok(self.scale(&int(if self.sign()? < 0 { -1 } else { 1 })))
     }
 

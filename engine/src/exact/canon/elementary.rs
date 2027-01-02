@@ -4,7 +4,7 @@ use super::power::atoms_positive;
 use super::{Atom, Canon, Res, canon_direct, factor, single};
 use crate::Error;
 use crate::exact::expr::{Expr, Q, int, ratio};
-use crate::exact::rules::field;
+use crate::exact::rules::factor::factorize;
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::{One, Signed, ToPrimitive, Zero};
@@ -18,26 +18,13 @@ impl Canon {
         let (m, c) = match self.0.len() {
             1 => self.0.iter().next().expect("one term"),
             _ => {
-                let (base, n) = field::primitive(self, &Canon::default());
-                if n > 1 {
-                    return Ok(base.ln()?.scale(&int(n)));
-                }
                 let (scale, sum) = self.positive_part()?;
-                if let Some(root) = sum.half_angle_root()? {
-                    return Ok(ln_rational(&scale).add(&root.size()?.ln()?.scale(&int(2))));
-                }
-                if let Some(factors) = sum.factors()? {
+                if let Some(factors) = factorize(&sum)? {
                     let mut out = ln_rational(&scale).add(&factors.outer.ln()?);
                     for (part, k) in factors.sums {
                         out = out.add(&part.ln()?.scale(&int(k)));
                     }
                     return Ok(out);
-                }
-                if !scale.is_one() {
-                    let (base, n) = field::primitive(&sum, &Canon::default());
-                    if n > 1 {
-                        return Ok(ln_rational(&scale).add(&base.ln()?.scale(&int(n))));
-                    }
                 }
                 if scale.is_one() {
                     return Ok(whole());

@@ -84,6 +84,7 @@ The identities are in `engine/src/exact/rules`:
 - `arctan.rs` handles asin, acos and atan, as angles of complex numbers.
 - `hyperbolic.rs` writes powers of e as sinh, cosh and tanh where that is shorter.
 - `logs.rs` proves relations between logarithms by undoing them a layer at a time.
+- `powers.rs` finds simpler ways to write roots, quotients and logarithms of sums.
 - `roots.rs` proves relations between roots by raising both sides to a power.
 - `factor.rs` factors sums as polynomials.
 - `denest.rs` simplifies roots inside roots, by solving for the simpler form.

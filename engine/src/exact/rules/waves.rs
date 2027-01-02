@@ -8,6 +8,7 @@
 //! searched for, and multiplying out then proves it right.
 
 use super::complex::Complex;
+use super::powers::power;
 use super::{algebraic, arctan, trig};
 use crate::exact::canon::{Atom, Canon, Mono, Res, merge, single};
 use crate::exact::expr::{Expr, Func, Q, int, ratio};
@@ -21,7 +22,7 @@ fn tidy(x: Canon) -> Res<Canon> {
 
 /// How far z is from zero.
 fn size(z: &Complex) -> Option<Canon> {
-    tidy(z.re.mul(&z.re).ok()?.add(&z.im.mul(&z.im).ok()?)).ok()?.pow(&ratio(1, 2)).ok()
+    power(&tidy(z.re.mul(&z.re).ok()?.add(&z.im.mul(&z.im).ok()?)).ok()?, &ratio(1, 2)).ok()
 }
 
 /// The angle of z from the positive real axis.

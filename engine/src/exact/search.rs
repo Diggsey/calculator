@@ -3,11 +3,13 @@
 use crate::exact::canon::{Canon, canon_direct};
 use crate::exact::egraph::{Search, cost};
 use crate::exact::expr::{Expr, Q, int};
-use crate::exact::rules::{arctan, denest, hyperbolic, logs, roots, trig, waves};
+use crate::exact::rules::{arctan, denest, hyperbolic, logs, powers, roots, trig, waves};
 use crate::numeric;
 
-/// Past this size the search is skipped and only the direct forms are shown.
+/// Anything larger than this is searched as a single value, without looking at its parts.
 const MAX_SEARCH_SIZE: usize = 60;
+/// Past this size the search is skipped and only the direct forms are shown.
+const MAX_VALUE_SIZE: usize = 400;
 /// The same goes for longer numbers than this, which the search handles recursively.
 const MAX_SEARCH_BITS: u64 = 512;
 /// How many of the simplest forms are checked for being a plain number.
@@ -31,6 +33,7 @@ pub(crate) const REWRITES: &[(&str, Rewrite)] = &[
     ("rewrite-arctan", arctan::rewrites),
     ("rewrite-waves", waves::rewrites),
     ("simplify-trig", |x| standard_forms(trig::simplify(x))),
+    ("simplify-powers", |x| standard_forms(powers::simplify(x))),
     ("divide-logs", |x| logs::quotient(x).map(Expr::Num).into_iter().collect()),
     ("add-cube-roots", |x| standard_forms(roots::three_cube_roots(x))),
     ("total-arctans", |x| standard_forms(arctan::combine(x))),
@@ -106,15 +109,16 @@ fn rewrite_trig(value: &Canon) -> Vec<Expr> {
 pub(crate) fn search(value: &Canon, typed: &Expr, started: Option<Search>) -> Vec<Expr> {
     let standard = value.to_expr();
     let whole = if is_searchable(typed) { typed } else { &standard };
-    if !is_searchable(whole) {
+    if whole.size() > MAX_VALUE_SIZE || whole.longest_number() > MAX_SEARCH_BITS {
         return standard_form(value);
     }
     let mut search = started.filter(|_| whole == typed).unwrap_or_else(|| Search::new(whole));
     let mut found: Vec<Expr> = search.forms().iter().map(Expr::arranged).collect();
     found.retain(Expr::is_worked_out);
-    if found.is_empty() || !is_searchable(&standard) {
-        // It is too long for the graph, or something went wrong there.
-        found.extend(standard_form(value));
+    // Something too long to take apart in the graph has only its standard form there.
+    let long = found.iter().min_by_key(|x| cost(x)).filter(|x| !is_searchable(x)).and_then(|x| canon_direct(x).ok());
+    if found.is_empty() || long.is_some() {
+        found.extend(standard_form(long.as_ref().unwrap_or(value)));
     }
     found.sort_by_cached_key(|x| (cost(x), x.to_string()));
     found.dedup();
