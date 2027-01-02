@@ -253,6 +253,11 @@ impl<'a> Cheapest<'a> {
         found
     }
 
+    /// Whether this is some other way to write a plain number, which is of no more use.
+    fn is_settled(&self, (class, node): &Member) -> bool {
+        self.numbers.contains_key(class) && !matches!(node, Node::Num(_))
+    }
+
     /// The least of these is used. Sums come before products, so 1 + π/4 rather than
     /// (4 + π)/4.
     fn preference(&self, node: &'a Node) -> Preference<'a> {
@@ -754,14 +759,16 @@ impl WritePrim for RustRule {
     }
 }
 
-/// The nodes, by position, in some way of writing `root` that costs no more than `limit`.
+/// The nodes, by position, in some way of writing `root` that costs no more than `limit`. What
+/// comes to a plain number is only written as one. If e·e⁻¹ or 1² were kept then it could take
+/// the place of every 1, including those in what that gives.
 fn worth_keeping(root: Value, nodes: &[Member], cheapest: &Cheapest, limit: u64) -> HashSet<usize> {
     // What the rest of the cheapest whole that uses each class costs.
     let mut around = HashMap::from([(root, 0)]);
     let mut changed = true;
     while changed {
         changed = false;
-        for (class, node) in nodes {
+        for (class, node) in nodes.iter().filter(|x| !cheapest.is_settled(x)) {
             let Some((rest, cost)) = around.get(class).copied().zip(cheapest.cost(node)) else { continue };
             for x in node.parts() {
                 let rest = (rest + cost).saturating_sub(cheapest.costs[&x]);
@@ -772,8 +779,9 @@ fn worth_keeping(root: Value, nodes: &[Member], cheapest: &Cheapest, limit: u64)
             }
         }
     }
-    let total = |class, node| Some(around.get(class)? + cheapest.cost(node)?);
-    let kept = nodes.iter().enumerate().filter(|(_, (class, node))| total(class, node).is_some_and(|x| x <= limit));
+    let total = |(class, node): &Member| Some(around.get(class)? + cheapest.cost(node)?);
+    let worth = |x: &Member| !cheapest.is_settled(x) && total(x).is_some_and(|cost| cost <= limit);
+    let kept = nodes.iter().enumerate().filter(|(_, x)| worth(x));
     kept.map(|(i, _)| i).collect()
 }
 
@@ -854,6 +862,8 @@ struct Progress {
     /// How many steps there have been for each thing being worked on, and what the cheapest
     /// way to write it cost at the first.
     started: HashMap<Value, (usize, u64)>,
+    /// The same for the whole, whose class changes when it turns out to be equal to another.
+    started_whole: Option<(usize, u64)>,
     /// Pairs of classes that are being compared.
     compared: HashSet<(Value, Value)>,
 }
@@ -945,6 +955,7 @@ impl Search {
     fn find_forms(&mut self) -> Result<Vec<Expr>, egglog::Error> {
         // More can be built on now that everything has been settled.
         self.done.started.clear();
+        self.done.started_whole = None;
         self.run()?;
         self.graph.update(|mut graph| {
             // Looked up again because joining classes can change which value stands for them.
@@ -1012,6 +1023,7 @@ fn prepare(
     if let Some(whole) = whole {
         roots.push(insert_any(graph, whole)?);
     }
+    let top = roots.first().copied();
     let asked = goals.iter().map(|x| insert_any(graph, x)).collect::<Result<Vec<_>, _>>()?;
     let nodes = read_nodes(graph)?;
     let cheapest = Cheapest::new(&nodes);
@@ -1050,7 +1062,11 @@ fn prepare(
         least += cheapest.costs[&root];
         // What was there to begin with gets a try, and then its standard form does.
         let cost = cheapest.costs[&root];
-        let (steps, before) = done.started.entry(root).or_insert((0, cost));
+        let (steps, before) = if Some(root) == top {
+            done.started_whole.get_or_insert((0, cost))
+        } else {
+            done.started.entry(root).or_insert((0, cost))
+        };
         *steps += 1;
         // If that is far simpler then there is nothing more to get from how it was written.
         let new = *steps <= if asking || cost * 4 <= *before { 1 } else { FREE_STEPS };
@@ -1058,14 +1074,9 @@ fn prepare(
         let limit = if new { u64::MAX } else { cheapest.costs[&root] + SLACK };
         keep.extend(worth_keeping(root, &nodes, &cheapest, limit));
     }
-    // A plain number can't get any simpler. If e·e⁻¹ or 1² were kept then it could take the
-    // place of every 1, including those in what that gives.
-    let stays = |i: &usize, (class, node): &Member| {
-        keep.contains(i) && (matches!(node, Node::Num(_)) || !cheapest.numbers.contains_key(class))
-    };
     let mut kept: Vec<&Member> = vec![];
     for (i, member) in nodes.iter().enumerate() {
-        if stays(&i, member) {
+        if keep.contains(&i) {
             kept.push(member);
             continue;
         }

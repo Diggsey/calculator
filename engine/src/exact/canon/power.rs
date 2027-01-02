@@ -5,7 +5,6 @@ use super::{Atom, Canon, MAX_EXPANSION, Mono, Res, degree_cmp, merge, settle, si
 use crate::Error;
 use crate::exact::cache::{Cache, cached_value};
 use crate::exact::expr::{Expr, Q, int, ratio};
-use crate::exact::rules::factor::factorize;
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::{One, Signed, ToPrimitive, Zero};
@@ -166,7 +165,7 @@ pub(super) fn atoms_positive(m: &Mono) -> bool {
 
 impl Canon {
     /// `None` if multiplying out would make too many terms.
-    pub(super) fn expand(&self, n: &BigInt) -> Option<Canon> {
+    pub(crate) fn expand(&self, n: &BigInt) -> Option<Canon> {
         let n = n.to_u32()?;
         // A sum of two terms with unrelated powers has more than n terms in its nth power.
         let unrelated = |a: &Atom| !matches!(a, Atom::Int(_) | Atom::Sum(_));
@@ -336,15 +335,9 @@ impl Canon {
         Ok((one == Canon::one()).then_some(out))
     }
 
-    /// self^q for a positive sum with no whole-number factor, with its factors split up.
+    /// self^q for a positive sum with no whole-number factor.
     fn sum_power(&self, q: &Q) -> Res<Canon> {
-        let whole = |x: &Canon, e: Q| settle(Q::one(), single(Atom::Sum(x.clone()), e));
-        let Some(factors) = factorize(self)? else { return whole(self, q.clone()) };
-        let mut out = factors.outer.pow(q)?;
-        for (part, k) in factors.sums {
-            out = out.mul(&whole(&part, q * int(k))?)?;
-        }
-        Ok(out)
+        settle(Q::one(), single(Atom::Sum(self.clone()), q.clone()))
     }
 
     /// 1 + cos(2a) = (√2·cos a)² and 1 − cos(2a) = (√2·sin a)², which have no root as

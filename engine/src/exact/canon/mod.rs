@@ -353,23 +353,6 @@ pub(crate) fn settle(mut coef: Q, m: Mono) -> Res<Canon> {
                     kept.insert(atom, left);
                 }
             }
-            Atom::Sin(x) if e >= int(2) => {
-                // sin² = 1 − cos²
-                let pairs = (&e / int(2)).floor();
-                let cos2 = Canon::term(int(-1), single(Atom::Cos(x.clone()), int(2)));
-                match cos2.add(&Canon::one()).expand(pairs.numer()) {
-                    Some(c) => {
-                        extra.push(c);
-                        let left = e - pairs * int(2);
-                        if !left.is_zero() {
-                            kept.insert(atom, left);
-                        }
-                    }
-                    None => {
-                        kept.insert(atom, e);
-                    }
-                }
-            }
             _ => {
                 kept.insert(atom, e);
             }

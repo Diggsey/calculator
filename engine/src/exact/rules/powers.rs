@@ -23,6 +23,12 @@ pub(crate) fn power(x: &Canon, q: &Q) -> Res<Canon> {
     Ok(simplify(&y).unwrap_or(y))
 }
 
+/// ln(x), written as simply as these can.
+pub(crate) fn log(x: &Canon) -> Res<Canon> {
+    let y = x.ln()?;
+    Ok(simplify(&y).unwrap_or(y))
+}
+
 /// The same value with simpler roots, quotients and logarithms, if there are any.
 pub(crate) fn simplify(x: &Canon) -> Option<Canon> {
     let can_change = |(a, e): (&Atom, &Q)| match a {
@@ -84,7 +90,7 @@ fn find_power(s: &Canon, q: &Q) -> Res<Option<Canon>> {
             return power(&root, &(q * int(k))).map(Some);
         }
     }
-    let Some(found) = hidden_powers(s)? else { return Ok(None) };
+    let Some(found) = factors(s)? else { return Ok(None) };
     let mut out = power(&found.outer, q)?;
     for (part, k) in found.sums {
         out = out.mul(&power(&part, &(q * int(k)))?)?;
@@ -98,10 +104,6 @@ fn sum_log(s: &Canon) -> Res<Option<Canon>> {
 }
 
 fn find_log(s: &Canon) -> Res<Option<Canon>> {
-    let log = |x: &Canon| -> Res<Canon> {
-        let y = x.ln()?;
-        Ok(simplify(&y).unwrap_or(y))
-    };
     if let Some(inner) = simplify(s) {
         return log(&inner).map(Some);
     }
@@ -112,7 +114,7 @@ fn find_log(s: &Canon) -> Res<Option<Canon>> {
     if let Some(root) = s.half_angle_root()? {
         return Ok(Some(log(&root.size()?)?.scale(&int(2))));
     }
-    let Some(found) = hidden_powers(s)? else { return Ok(None) };
+    let Some(found) = factors(s)? else { return Ok(None) };
     let mut out = log(&found.outer)?;
     for (part, k) in found.sums {
         out = out.add(&log(&part)?.scale(&int(k)));
@@ -120,9 +122,21 @@ fn find_log(s: &Canon) -> Res<Option<Canon>> {
     Ok(Some(out))
 }
 
+/// The factors of a sum, including powers of sums that multiple angles hide.
+fn factors(s: &Canon) -> Res<Option<Factors>> {
+    let plain = factorize(s)?;
+    if plain.as_ref().is_some_and(has_power) {
+        return Ok(plain);
+    }
+    Ok(hidden_powers(s)?.or(plain))
+}
+
+fn has_power(f: &Factors) -> bool {
+    f.sums.iter().any(|(_, k)| *k > 1)
+}
+
 /// The factors of a sum if some are repeated, which multiple angles can hide.
 fn hidden_powers(s: &Canon) -> Res<Option<Factors>> {
-    let has_power = |f: &Factors| f.sums.iter().any(|(_, k)| *k > 1);
     let Some(y) = trig::with_common_angle(s) else { return Ok(None) };
     if y != *s
         && let Some(found) = factorize(&y)?.filter(has_power)

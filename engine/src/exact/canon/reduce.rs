@@ -98,8 +98,9 @@ fn reduce(x: &Expr) -> Res<Canon> {
                 Func::Asin => asin(&a),
                 Func::Acos => Ok(Canon::num_pi(ratio(1, 2)).sub(&asin(&a)?)),
                 Func::Ln => a.ln(),
-                Func::Cos => a.cos(),
-                Func::Sin => a.sin(),
+                // What these come to is for the rules to work out.
+                Func::Cos => Ok(Canon::atom(Atom::Cos(a))),
+                Func::Sin => Ok(Canon::atom(Atom::Sin(a))),
                 Func::Tan => {
                     let c = finish(a.cos()?);
                     if c.0.is_empty() {

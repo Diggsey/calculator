@@ -43,6 +43,7 @@ pub(crate) const REWRITES: &[(&str, Rewrite)] = &[
     ("take-sinh", |x| standard_forms(steps::hyperbolic(x, -1))),
     ("take-cosh", |x| standard_forms(steps::hyperbolic(x, 1))),
     ("take-tanh", |x| standard_forms(steps::hyperbolic_tangent(x))),
+    ("settle-waves", |x| standard_forms(trig::settle_waves(x).ok().filter(|y| y != x))),
     ("join-roots", |x| standard_forms(algebraic::simplify(x))),
     ("simplify-powers", |x| standard_forms(powers::simplify(x))),
     ("divide-logs", |x| logs::quotient(x).map(Expr::Num).into_iter().collect()),

@@ -6,6 +6,7 @@
 
 use super::cyclotomic::{self, cosine_denominator};
 use super::denest::join_roots;
+use super::trig;
 use crate::Error;
 use crate::exact::canon::{Atom, Canon, Mono, merge};
 use crate::exact::expr::Q;
@@ -169,7 +170,7 @@ pub(crate) fn simplify(x: &Canon) -> Option<Canon> {
     resolve(x.clone()).ok().filter(|y| y != x)
 }
 
-/// Simplifies the algebraic numbers in `x`.
+/// Simplifies the algebraic numbers in `x`, and squares of sines, which are made of cosines.
 pub(crate) fn resolve(x: Canon) -> Result<Canon, Error> {
-    cyclotomic::simplify(&join_roots(&x)?)
+    cyclotomic::simplify(&join_roots(&trig::settle_waves(&x)?)?)
 }

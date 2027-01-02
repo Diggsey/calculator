@@ -4,7 +4,6 @@ use super::power::atoms_positive;
 use super::{Atom, Canon, Res, canon_direct, factor, single};
 use crate::Error;
 use crate::exact::expr::{Expr, Q, int, ratio};
-use crate::exact::rules::factor::factorize;
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::{One, Signed, ToPrimitive, Zero};
@@ -19,13 +18,6 @@ impl Canon {
             1 => self.0.iter().next().expect("one term"),
             _ => {
                 let (scale, sum) = self.positive_part()?;
-                if let Some(factors) = factorize(&sum)? {
-                    let mut out = ln_rational(&scale).add(&factors.outer.ln()?);
-                    for (part, k) in factors.sums {
-                        out = out.add(&part.ln()?.scale(&int(k)));
-                    }
-                    return Ok(out);
-                }
                 if scale.is_one() {
                     return Ok(whole());
                 }

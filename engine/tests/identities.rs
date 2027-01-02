@@ -164,6 +164,7 @@ fn a_divisor_is_judged_as_it_would_be_alone() {
             format!("({zero})^-2"),
             format!("pi + 3/(5({zero}))"),
             format!("1/sin({zero})"),
+            format!("1/(1 - cos({zero}))"),
             format!("1/(sqrt({zero}))"),
         ] {
             assert_eq!(evaluate(&text, &Vars::new()).unwrap_err(), Error::DivisionByZero, "{text}");

@@ -1,5 +1,6 @@
 //! Single steps of working something out, each for one kind of sum, product or function.
 
+use super::powers;
 use crate::exact::canon::{Atom, Canon, Mono, Res, gather_powers};
 use crate::exact::expr::{Q, int, ratio};
 use num_traits::One;
@@ -7,15 +8,15 @@ use num_traits::One;
 /// Something to a power or under a root: √8 = 2√2, 1/(1 + √2) = √2 − 1 and
 /// √(π² + π³) = π·√(1 + π).
 pub(crate) fn power(x: &Canon, q: &Q) -> Option<Canon> {
-    x.pow(q).ok()
+    powers::power(x, q).ok()
 }
 
 /// Something to a power that isn't a plain number.
 pub(crate) fn exponential(x: &Canon, y: &Canon) -> Option<Canon> {
     let whole = || -> Res<Canon> {
         match y.as_num() {
-            Some(q) => x.pow(&q),
-            None => x.ln()?.mul(y)?.exp(),
+            Some(q) => powers::power(x, &q),
+            None => powers::log(x)?.mul(y)?.exp(),
         }
     };
     whole().ok()
@@ -57,7 +58,7 @@ pub(crate) fn cosine(x: &Canon) -> Option<Canon> {
 }
 
 pub(crate) fn log(x: &Canon) -> Option<Canon> {
-    x.ln().ok()
+    powers::log(x).ok()
 }
 
 /// (e^x ± e^−x)/2

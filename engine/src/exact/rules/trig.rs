@@ -33,6 +33,57 @@ pub(crate) fn as_cosine(a: &Atom) -> Option<Canon> {
     }
 }
 
+/// Works out sines and cosines of fractions of π, and takes quarter turns out of the others.
+pub(crate) fn turn_waves(x: &Canon) -> Res<Canon> {
+    let turned = |a: &Atom| match a {
+        Atom::Cos(y) => y.cos().map(Some),
+        Atom::Sin(y) => y.sin().map(Some),
+        _ => Ok(None),
+    };
+    let mut out = Canon::default();
+    for (m, q) in &x.0 {
+        let (mut kept, mut term) = (Mono::new(), Canon::num(q.clone()));
+        for (atom, e) in m {
+            match turned(atom)?.filter(|y| *y != Canon::atom(atom.clone())) {
+                Some(y) => term = term.mul(&y.pow(e)?)?,
+                None => {
+                    kept.insert(atom.clone(), e.clone());
+                }
+            }
+        }
+        out = out.add(&term.mul_plain(&Canon::term(Q::one(), kept))?);
+    }
+    Ok(out)
+}
+
+/// Sines and cosines in the form that the other rules expect.
+pub(crate) fn settle_waves(x: &Canon) -> Res<Canon> {
+    square_sines(&turn_waves(x)?)
+}
+
+/// Writes even powers of sines using cosines, as sin² = 1 − cos².
+pub(crate) fn square_sines(x: &Canon) -> Res<Canon> {
+    let squared = |(a, e): (&Atom, &Q)| matches!(a, Atom::Sin(_)) && *e >= int(2);
+    if !x.atoms().any(squared) {
+        return Ok(x.clone());
+    }
+    let mut out = Canon::default();
+    for (m, q) in &x.0 {
+        let (mut kept, mut term) = (m.clone(), Canon::num(q.clone()));
+        for (atom, e) in m.iter().filter(|f| squared(*f)) {
+            let Atom::Sin(angle) = atom else { continue };
+            let pairs = (e / int(2)).floor();
+            let square = Canon::one().add(&Canon::term(int(-1), single(Atom::Cos(angle.clone()), int(2))));
+            if let Some(power) = square.expand(pairs.numer()) {
+                kept = merge(&kept, &single(atom.clone(), pairs * int(2)), -1);
+                term = term.mul_plain(&power)?;
+            }
+        }
+        out = out.add(&term.mul_plain(&Canon::term(Q::one(), kept))?);
+    }
+    Ok(out)
+}
+
 /// Rewrites products of waves as sums. Waves in denominators are left where they are.
 pub(crate) fn product_to_sum(x: &Canon) -> Res<Canon> {
     let mut out = Canon::default();
