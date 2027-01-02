@@ -159,7 +159,7 @@ pub(super) fn atoms_positive(m: &Mono) -> bool {
     m.iter().all(|(a, e)| match a {
         Atom::Int(_) | Atom::Pi | Atom::Exp(_) | Atom::Sum(_) => true,
         Atom::Unknown => e.is_integer() && e.numer().is_even(),
-        Atom::Ln(_) | Atom::Sin(_) | Atom::Cos(_) | Atom::Atan(_) => false,
+        Atom::Ln(_) | Atom::Sin(_) | Atom::Cos(_) | Atom::Atan(_) | Atom::Call(..) => false,
     })
 }
 

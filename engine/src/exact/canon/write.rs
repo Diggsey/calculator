@@ -109,6 +109,7 @@ pub(super) fn atom_expr(a: &Atom, e: &Q) -> Expr {
         Atom::Sin(x) => Expr::call(Func::Sin, x.to_expr()),
         Atom::Cos(x) => Expr::call(Func::Cos, x.to_expr()),
         Atom::Atan(x) => Expr::call(Func::Atan, x.to_expr()),
+        Atom::Call(f, x) => Expr::call(*f, x.to_expr()),
         Atom::Sum(x) => x.to_expr(),
         Atom::Exp(m) => {
             // e^(k·ln x) reads better as x^k.

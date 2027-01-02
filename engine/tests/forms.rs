@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{HIDDEN_ZERO, check, views};
+use common::{HIDDEN_ZERO, check, simplest, views};
 use engine::{Error, Vars, evaluate};
 
 #[test]
@@ -172,6 +172,14 @@ fn single_steps_are_worked_out() {
         ("ln(cosh(2) + 1) - ln(2)", "2ln(cosh(1))"),
         ("10^99999 * 1000", "10^100002"),
     ]);
+}
+
+#[test]
+fn long_sums_keep_their_functions() {
+    let sinhs: String = (1..=9).map(|n| format!(" + sinh({n}) + ln({n} + pi)")).collect();
+    let found = simplest(&format!("asin(1/3) + asin(-1/3) + tanh(-2) + tan(1){sinhs}"));
+    assert!(found.contains("sinh(9)") && found.contains("tan(1)") && found.contains(" - tanh(2)"), "{found}");
+    assert!(!found.contains("asin"), "{found}");
 }
 
 #[test]

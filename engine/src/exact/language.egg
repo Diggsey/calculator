@@ -54,3 +54,5 @@
 ; What is used on what was typed before anything else.
 (ruleset first)
 (ruleset forms)
+; These run before each step.
+(ruleset values)

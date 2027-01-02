@@ -1,5 +1,5 @@
-//! Writes powers of e as hyperbolic functions, for display. In calculations sinh, cosh and
-//! tanh are only ever powers of e. One rule covers them all:
+//! Writes powers of e as hyperbolic functions, for display. Rules only see sinh, cosh
+//! and tanh as powers of e. One rule covers them all:
 //!
 //!   A + B = 2·√(AB)·cosh(½·ln(A/B)),   and the same with − and sinh.
 

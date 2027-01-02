@@ -8,7 +8,7 @@ mod write;
 
 use crate::Error;
 use crate::exact::cache::{Cache, cached_value};
-use crate::exact::expr::{Q, int};
+use crate::exact::expr::{Func, Q, int};
 use crate::numeric;
 use num_bigint::BigInt;
 use num_integer::Integer;
@@ -37,6 +37,8 @@ pub(crate) enum Atom {
     Sin(Canon),
     Cos(Canon),
     Atan(Canon),
+    /// Any other function, which only rules know how to write in terms of those above.
+    Call(Func, Canon),
     Sum(Canon),
     /// Stands for the number being solved for, and never appears in a value.
     Unknown,
@@ -234,7 +236,7 @@ impl Canon {
         let inside = |a: &Atom| match a {
             Atom::Int(_) | Atom::Pi | Atom::Unknown => 0,
             Atom::Exp(m) => m.len(),
-            Atom::Ln(x) | Atom::Sin(x) | Atom::Cos(x) | Atom::Atan(x) | Atom::Sum(x) => x.length(),
+            Atom::Ln(x) | Atom::Sin(x) | Atom::Cos(x) | Atom::Atan(x) | Atom::Call(_, x) | Atom::Sum(x) => x.length(),
         };
         self.0.keys().map(|m| 1 + m.keys().map(|a| 1 + inside(a)).sum::<usize>()).sum()
     }

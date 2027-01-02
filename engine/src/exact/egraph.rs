@@ -4,6 +4,7 @@
 use crate::exact::canon::{Canon, canon_direct, factor};
 use crate::exact::decide::{MATCHING_BITS, MAX_COMPARED, touches};
 use crate::exact::expr::{Expr, Func, Q};
+use crate::exact::rules::steps;
 use crate::exact::search::{self, Join, Power, Proof, Rewrite, is_searchable};
 use crate::numeric::{self, Ball};
 use egglog::ast::{Literal, Span};
@@ -12,8 +13,8 @@ use egglog::prelude::{BaseSort, add_base_sort};
 use egglog::sort::{BaseValues, UnitSort};
 use egglog::sort::{MultiSetContainer, Q as EggQ};
 use egglog::{
-    ArcSort, BaseValue, Core, EGraph, FullState, Primitive, RawValues, Read, TermDag, TermId, Value, Write, WritePrim,
-    WriteState, span,
+    ArcSort, BaseValue, Core, EGraph, FullState, Primitive, PurePrim, PureState, RawValues, Read, TermDag, TermId, Value, Write,
+    WritePrim, WriteState, span,
 };
 use num_traits::{One, Signed, ToPrimitive};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -706,6 +707,28 @@ impl Primitive for RustRule {
     }
 }
 
+/// Gives a value with every function written out by its definition, if there are any.
+#[derive(Clone)]
+struct Define;
+
+impl Primitive for Define {
+    fn name(&self) -> &str {
+        "define"
+    }
+
+    fn get_type_constraints(&self, span: &Span) -> Box<dyn TypeConstraint> {
+        let sort = StandardSort.to_arcsort();
+        Box::new(SimpleTypeConstraint::new(self.name(), vec![sort.clone(), sort], span.clone()))
+    }
+}
+
+impl PurePrim for Define {
+    fn apply<'a, 'db>(&self, state: PureState<'a, 'db>, args: &[Value]) -> Option<Value> {
+        let x = state.value_to_base::<Standard>(args[0]).0;
+        Some(state.base_to_value(Standard(steps::define(&x)?)))
+    }
+}
+
 impl WritePrim for RustRule {
     fn apply<'a, 'db>(&self, mut graph: WriteState<'a, 'db>, args: &[Value]) -> Option<Value> {
         let class = args[0];
@@ -926,6 +949,7 @@ impl Search {
             };
             graph.add_write_primitive(RustRule { name, action, takes, known: Arc::default(), proved: Arc::default() }, None);
         }
+        graph.add_pure_primitive(Define, None);
         graph.parse_and_run_program(None, RULES)?;
         Ok(())
     }
@@ -990,6 +1014,7 @@ impl Search {
             if status.size > MAX_NODES || since_best >= PATIENCE {
                 break;
             }
+            self.graph.step_rules("values")?;
             if !self.graph.step_rules(rules)?.updated && rules == "forms" {
                 break;
             }
