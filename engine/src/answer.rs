@@ -38,11 +38,14 @@ pub struct Answer {
 
 impl Answer {
     fn forms(&self, unit: usize) -> Result<&Shown, Error> {
-        let (unit, forms) = self.units.get(unit).ok_or_else(|| Error::Units("there is no such unit to show".into()))?;
+        let (_, forms) = self.units.get(unit).ok_or_else(|| Error::Units("there is no such unit to show".into()))?;
         if let Some(forms) = forms.get() {
             return Ok(forms);
         }
-        let new = Shown::new(&self.quantity.clone().to(unit.clone())?.number(unit))?;
+        // The others start from the simplest form in the best unit, which took a search to find.
+        let from = if unit == 0 { self.quantity.clone() } else { self.quantity(0)? };
+        let (unit, forms) = &self.units[unit];
+        let new = Shown::new(&from.to(unit.clone())?.number(unit))?;
         Ok(forms.get_or_init(|| new))
     }
 

@@ -311,6 +311,7 @@ fn nested_roots_are_derived() {
     assert_eq!(simplest(&format!("{} + {}", cubic("+"), cubic("-"))), "π");
     assert_eq!(simplest(&format!("{} + {}", quintic("+"), quintic("-"))), "π");
     assert_eq!(simplest("((sqrt(3) + 1)^2)^(1/4)"), "√(1 + √3)");
+    assert_eq!(simplest("(4 + 2sqrt(3))^(1/4)"), "√(1 + √3)");
     check(&[
         ("root(41 + 29sqrt(2), 5)", "1 + √2"),
         ("cbrt(2 - sqrt(5))", "(1 - √5)/2"),

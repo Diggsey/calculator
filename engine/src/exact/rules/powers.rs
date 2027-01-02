@@ -71,7 +71,10 @@ fn find_power(s: &Canon, q: &Q) -> Res<Option<Canon>> {
             && let Some(root) = denest(s, k)?
         {
             // The root of a positive number is positive for even k, so take its size.
-            return power(&root.size()?, &(q * int(k))).map(Some);
+            // This tends to give (√6 + √2)/2, which is √2·(1 + √3)/2, and the √2 can cancel.
+            let (outer, inner) = root.size()?.split_common();
+            let e = q * int(k);
+            return Ok(Some(power(&outer, &e)?.mul(&power(&inner, &e)?)?));
         }
     }
     for (k, _) in factor(q.denom()) {
