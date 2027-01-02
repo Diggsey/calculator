@@ -164,6 +164,11 @@ pub(crate) fn vanishes(x: &Canon) -> bool {
     by_transcendental(x).values().all(is_zero)
 }
 
+/// The same value with simpler algebraic numbers in it, if there are any.
+pub(crate) fn simplify(x: &Canon) -> Option<Canon> {
+    resolve(x.clone()).ok().filter(|y| y != x)
+}
+
 /// Simplifies the algebraic numbers in `x`.
 pub(crate) fn resolve(x: Canon) -> Result<Canon, Error> {
     cyclotomic::simplify(&join_roots(&x)?)

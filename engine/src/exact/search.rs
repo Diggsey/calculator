@@ -3,7 +3,7 @@
 use crate::exact::canon::{Canon, canon_direct};
 use crate::exact::egraph::{Search, cost};
 use crate::exact::expr::{Expr, Q, int};
-use crate::exact::rules::{arctan, denest, hyperbolic, logs, powers, roots, trig, waves};
+use crate::exact::rules::{algebraic, arctan, denest, hyperbolic, logs, powers, roots, trig, waves};
 use crate::numeric;
 
 /// Anything larger than this is searched as a single value, without looking at its parts.
@@ -33,6 +33,7 @@ pub(crate) const REWRITES: &[(&str, Rewrite)] = &[
     ("rewrite-arctan", arctan::rewrites),
     ("rewrite-waves", waves::rewrites),
     ("simplify-trig", |x| standard_forms(trig::simplify(x))),
+    ("join-roots", |x| standard_forms(algebraic::simplify(x))),
     ("simplify-powers", |x| standard_forms(powers::simplify(x))),
     ("divide-logs", |x| logs::quotient(x).map(Expr::Num).into_iter().collect()),
     ("add-cube-roots", |x| standard_forms(roots::three_cube_roots(x))),

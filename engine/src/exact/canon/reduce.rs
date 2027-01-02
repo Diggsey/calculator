@@ -16,7 +16,7 @@ thread_local! {
 /// depends on whether something is zero, and this isn't enough to tell.
 pub(crate) fn canon_direct(x: &Expr) -> Res<Canon> {
     crate::stop::check();
-    let find = |x: &Expr| Ok(finish(algebraic::resolve(reduce(x)?)?));
+    let find = |x: &Expr| Ok(finish(reduce(x)?));
     if x.children().is_empty() {
         return find(x);
     }
@@ -76,7 +76,7 @@ fn reduce(x: &Expr) -> Res<Canon> {
             let a = go(a)?;
             let asin = |a: &Canon| -> Res<Canon> {
                 let square = Canon::one().sub(&a.mul(a)?);
-                let square = finish(algebraic::resolve(square.cancel()?)?);
+                let square = finish(square.cancel()?);
                 match square.sign()? {
                     0 => Ok(Canon::num_pi(ratio(a.sign()? as i64, 2))),
                     1 => a.mul(&square.pow(&ratio(-1, 2))?)?.cancel()?.atan(),
