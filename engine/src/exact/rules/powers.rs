@@ -69,6 +69,12 @@ fn find_power(s: &Canon, q: &Q) -> Res<Option<Canon>> {
     if let Some(inner) = simplify(s) {
         return power(&inner, q).map(Some);
     }
+    let whole = q.floor();
+    if whole.is_negative()
+        && let Some(inverse) = field::inverse(s)?
+    {
+        return Ok(Some(power(&inverse, &-&whole)?.mul(&power(s, &(q - whole))?)?));
+    }
     if let Some(root) = s.half_angle_root()? {
         return power(&root.size()?, &(q * int(2))).map(Some);
     }

@@ -11,7 +11,7 @@
 //! that divide the norm of x or are already under its roots.
 
 use crate::exact::cache::{Cache, cached_value};
-use crate::exact::canon::{Atom, Canon, Mono, factor, merge, rational_power, settle, single};
+use crate::exact::canon::{Atom, Canon, Mono, Res, factor, merge, rational_power, settle, single};
 use crate::exact::expr::{Expr, Func, Q, int, ratio};
 use crate::numeric;
 use num_bigint::BigInt;
@@ -22,6 +22,8 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Binary places in the numerical work. The outcome is always checked exactly.
 const P: u64 = 640;
 const MAX_DEGREE: usize = 16;
+/// The most roots, counting their products, in a sum that is inverted.
+const MAX_INVERTED: usize = 64;
 const MAX_CONJUGATES: usize = 256;
 const MAX_CHOICES: usize = 1_024;
 const MAX_FACTORS: usize = 2_000;
@@ -365,4 +367,60 @@ fn find(y: &Canon, field: &Field, k: i64, scaled: bool) -> Option<Canon> {
         }
     }
     None
+}
+
+/// Inverts a sum of roots of integers exactly, by solving x·y = 1 for the
+/// coefficients of y. This is what clears roots from denominators.
+pub(crate) fn inverse(x: &Canon) -> Res<Option<Canon>> {
+    if !x.is_radical() {
+        return Ok(None);
+    }
+    let mut orders: BTreeMap<Atom, BigInt> = BTreeMap::new();
+    for (a, e) in x.atoms() {
+        let order = orders.entry(a.clone()).or_insert_with(BigInt::one);
+        *order = order.lcm(e.denom());
+    }
+    let mut basis = vec![Mono::new()];
+    for (atom, order) in &orders {
+        let Some(order) = order.to_usize().filter(|o| o * basis.len() <= MAX_INVERTED) else {
+            return Ok(None);
+        };
+        basis = (0..order)
+            .flat_map(|i| {
+                let e = ratio(i as i64, order as i64);
+                basis.iter().map(move |m| merge(m, &single(atom.clone(), e.clone()), 1)).collect::<Vec<_>>()
+            })
+            .collect();
+    }
+    let n = basis.len();
+    let index: BTreeMap<&Mono, usize> = basis.iter().enumerate().map(|(i, m)| (m, i)).collect();
+    let mut rows = vec![vec![Q::zero(); n + 1]; n];
+    rows[0][n] = Q::one();
+    for (col, m) in basis.iter().enumerate() {
+        for (term, q) in x.mul_plain(&Canon::term(Q::one(), m.clone()))?.0 {
+            let Some(&row) = index.get(&term) else { return Ok(None) };
+            rows[row][col] = q;
+        }
+    }
+    for col in 0..n {
+        let Some(pivot) = (col..n).find(|&r| !rows[r][col].is_zero()) else { return Ok(None) };
+        rows.swap(col, pivot);
+        let lead = rows[col][col].clone();
+        rows[col].iter_mut().for_each(|x| *x /= &lead);
+        let pivot_row = rows[col].clone();
+        for (r, row) in rows.iter_mut().enumerate() {
+            if r != col && !row[col].is_zero() {
+                let k = row[col].clone();
+                for (x, p) in row.iter_mut().zip(&pivot_row).skip(col) {
+                    *x -= &k * p;
+                }
+            }
+        }
+    }
+    let mut out = Canon::default();
+    for (m, row) in basis.iter().zip(&rows) {
+        out = out.add(&Canon::term(row[n].clone(), m.clone()));
+    }
+    let one = x.mul_plain(&out)?;
+    Ok((one == Canon::one()).then_some(out))
 }

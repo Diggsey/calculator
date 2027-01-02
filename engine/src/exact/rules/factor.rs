@@ -4,6 +4,7 @@
 //! are read back as polynomials by their digits. A factor found this way is only a guess
 //! until it divides exactly, so an unlucky choice can miss a factor but not invent one.
 
+use super::powers;
 use crate::Error;
 use crate::exact::cache::{Cache, cached_value};
 use crate::exact::canon::{Atom, Canon, Mono};
@@ -215,7 +216,7 @@ pub(crate) fn linear_roots(x: &Canon) -> Result<Vec<Canon>, Error> {
             };
         }
         if linear && !slope.0.is_empty() {
-            out.push(rest.mul(&slope.pow(&int(-1))?)?);
+            out.push(rest.mul(&powers::power(&slope, &int(-1))?)?);
         }
     }
     Ok(out)

@@ -118,7 +118,7 @@ fn odd_root(x: &Canon, a: &Canon, br: &Canon, k: i64) -> Res<Option<Canon>> {
     let equation = sum.add(&a.scale(&int(-2)));
     for t in linear_roots(&equation)? {
         let (_, difference) = powers(&t, &n, k)?;
-        let Ok(inverse) = difference.pow(&int(-1)) else { continue };
+        let Ok(inverse) = power(&difference, &int(-1)) else { continue };
         let w = br.scale(&int(2)).mul(&inverse)?;
         let root = t.add(&w).scale(&ratio(1, 2));
         let power = (0..k).try_fold(Canon::one(), |y, _| y.mul(&root))?;

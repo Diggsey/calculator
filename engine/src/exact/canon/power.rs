@@ -8,7 +8,7 @@ use crate::exact::expr::{Expr, Q, int, ratio};
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::{One, Signed, ToPrimitive, Zero};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 /// Powers of numbers with more bits than this are left as powers.
 const MAX_BITS: u64 = 40_000;
@@ -16,8 +16,6 @@ const MAX_BITS: u64 = 40_000;
 const MAX_ROOT_BITS: u64 = 4_000;
 /// The most terms and factors in the copies that multiplying out a power would make.
 const MAX_COPIED: usize = 300;
-/// The most roots, counting their products, in a sum that is inverted exactly.
-const MAX_FIELD: usize = 64;
 
 thread_local! {
     static EXPANDED: Cache<(Canon, u32), Option<Canon>> = const { Cache::new() };
@@ -272,67 +270,8 @@ impl Canon {
             }
             return settle(c.recip(), m.iter().map(|(a, e)| (a.clone(), -e)).collect());
         }
-        if let Some(inv) = self.field_inverse()? {
-            return Ok(inv);
-        }
         let (scale, sum) = self.positive_part()?;
         Ok(sum.sum_power(&int(-1))?.scale(&scale.recip()))
-    }
-
-    /// Inverts a sum of roots of integers exactly, by solving x·y = 1 for the
-    /// coefficients of y. This is what clears roots from denominators.
-    pub(super) fn field_inverse(&self) -> Res<Option<Canon>> {
-        if !self.is_radical() {
-            return Ok(None);
-        }
-        let mut orders: BTreeMap<Atom, BigInt> = BTreeMap::new();
-        for (a, e) in self.atoms() {
-            let order = orders.entry(a.clone()).or_insert_with(BigInt::one);
-            *order = order.lcm(e.denom());
-        }
-        let mut basis = vec![Mono::new()];
-        for (atom, order) in &orders {
-            let Some(order) = order.to_usize().filter(|o| o * basis.len() <= MAX_FIELD) else {
-                return Ok(None);
-            };
-            basis = (0..order)
-                .flat_map(|i| {
-                    let e = ratio(i as i64, order as i64);
-                    basis.iter().map(move |m| merge(m, &single(atom.clone(), e.clone()), 1)).collect::<Vec<_>>()
-                })
-                .collect();
-        }
-        let n = basis.len();
-        let index: BTreeMap<&Mono, usize> = basis.iter().enumerate().map(|(i, m)| (m, i)).collect();
-        let mut rows = vec![vec![Q::zero(); n + 1]; n];
-        rows[0][n] = Q::one();
-        for (col, m) in basis.iter().enumerate() {
-            for (term, q) in self.mul_plain(&Canon::term(Q::one(), m.clone()))?.0 {
-                let Some(&row) = index.get(&term) else { return Ok(None) };
-                rows[row][col] = q;
-            }
-        }
-        for col in 0..n {
-            let Some(pivot) = (col..n).find(|&r| !rows[r][col].is_zero()) else { return Ok(None) };
-            rows.swap(col, pivot);
-            let lead = rows[col][col].clone();
-            rows[col].iter_mut().for_each(|x| *x /= &lead);
-            let pivot_row = rows[col].clone();
-            for (r, row) in rows.iter_mut().enumerate() {
-                if r != col && !row[col].is_zero() {
-                    let k = row[col].clone();
-                    for (x, p) in row.iter_mut().zip(&pivot_row).skip(col) {
-                        *x -= &k * p;
-                    }
-                }
-            }
-        }
-        let mut out = Canon::default();
-        for (m, row) in basis.iter().zip(&rows) {
-            out = out.add(&Canon::term(row[n].clone(), m.clone()));
-        }
-        let one = self.mul_plain(&out)?;
-        Ok((one == Canon::one()).then_some(out))
     }
 
     /// self^q for a positive sum with no whole-number factor.

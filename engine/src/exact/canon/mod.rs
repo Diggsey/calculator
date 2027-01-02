@@ -337,14 +337,7 @@ pub(crate) fn settle(mut coef: Q, m: Mono) -> Res<Canon> {
                 }
             }
             Atom::Sum(sum) if !whole.is_zero() => {
-                let moved = if whole.is_positive() {
-                    sum.expand(whole.numer())
-                } else {
-                    match sum.field_inverse()? {
-                        Some(inv) => inv.expand(&-whole.numer()),
-                        None => None,
-                    }
-                };
+                let moved = if whole.is_positive() { sum.expand(whole.numer()) } else { None };
                 let left = if let Some(x) = moved {
                     extra.push(x);
                     e - whole

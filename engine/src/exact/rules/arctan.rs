@@ -219,7 +219,7 @@ fn wave(parts: &[Part], d: i64) -> Res<(Canon, Canon)> {
         linear_roots(&equation)?.into_iter().find_map(|x| Some((which(&x)?, x))).map(|(j, x)| (x, j)).ok_or(stuck)?
     };
     let share = powers(&t, &one, k)?.1.cancel()?;
-    let (cos, sin) = (t.scale(&ratio(1, 2)), sin.mul(&share.pow(&int(-1))?)?);
+    let (cos, sin) = (t.scale(&ratio(1, 2)), sin.mul(&power(&share, &int(-1))?)?);
     // Turn back by however far round that solution was.
     let back = Canon::num_pi(ratio(-2 * moved, k));
     let (c, s) = (back.cos()?, back.sin()?);
@@ -369,7 +369,7 @@ pub(crate) fn tangent_of(x: &Canon) -> Option<Canon> {
     } else {
         (sine_of(x)?, cosine(x)?)
     };
-    top.mul(&bottom.pow(&int(-1)).ok()?).ok()?.cancel().ok()
+    top.mul(&power(&bottom, &int(-1)).ok()?).ok()?.cancel().ok()
 }
 
 /// What asin(x) is, if that can be written without it.
